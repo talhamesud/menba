@@ -1,0 +1,6 @@
+{
+  "name": "Atlas",
+  "description": "Kişisel bilgi yönetimi ve dijital kütüphane çalışma alanı.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
