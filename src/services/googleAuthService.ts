@@ -212,12 +212,27 @@ async function loadGisScript(): Promise<void> {
   return gisScriptLoadPromise;
 }
 
+export function preloadGisScript(): void {
+  if (typeof window === 'undefined' || !navigator.onLine) return;
+  if (window.google?.accounts?.oauth2?.initTokenClient) return;
+  void loadGisScript().catch(() => {
+    // Non-fatal: manual sign-in will retry loading GIS on click
+  });
+}
+
 async function requestGisToken(params: {
   clientId: string;
   prompt: 'none' | 'consent' | 'select_account' | '';
   hint?: string;
 }): Promise<{ accessToken: string; expiresAtMs: number }> {
-  await loadGisScript();
+  if (typeof window === 'undefined') {
+    throw new Error('Google kimlik doğrulama yalnızca tarayıcı ortamında çalışır.');
+  }
+  // Only await if the GIS script is not already ready; keeping initTokenClient +
+  // requestAccessToken synchronous when loaded preserves user gesture on Android Firefox & PWAs.
+  if (!window.google?.accounts?.oauth2?.initTokenClient) {
+    await loadGisScript();
+  }
   const oauth2 = window.google?.accounts?.oauth2;
   if (!oauth2?.initTokenClient) {
     throw new Error('Google OAuth istemcisi başlatılamadı.');
@@ -294,10 +309,17 @@ export async function signInWithGoogleForDrive(options?: {
       );
     }
 
+    const emailHint =
+      options?.preferredEmail && options.preferredEmail.includes('@')
+        ? options.preferredEmail.trim()
+        : undefined;
+
     const { accessToken, expiresAtMs } = await requestGisToken({
       clientId,
-      prompt: options?.preferredEmail ? 'select_account' : 'consent',
-      hint: options?.preferredEmail,
+      // When renewing an existing session with a known email hint on explicit user click,
+      // prompt: '' avoids redundant consent dialogs if Google still recognizes the session.
+      prompt: emailHint ? '' : 'select_account',
+      hint: emailHint,
     });
 
     memoryToken = {
@@ -317,8 +339,12 @@ export async function signInWithGoogleForDrive(options?: {
   const auth = ensureFirebaseAuth();
   const provider = new GoogleAuthProvider();
   provider.addScope(DRIVE_FILE_SCOPE);
+  const fbEmailHint =
+    options?.preferredEmail && options.preferredEmail.includes('@')
+      ? options.preferredEmail.trim()
+      : undefined;
   provider.setCustomParameters({
-    ...(options?.preferredEmail ? { login_hint: options.preferredEmail } : {}),
+    ...(fbEmailHint ? { login_hint: fbEmailHint } : {}),
     prompt: 'select_account',
   });
 
@@ -363,33 +389,14 @@ export async function signInWithGoogleForDrive(options?: {
   }
 }
 
-export async function trySilentDriveTokenRefresh(options?: {
+// GIS OAuth2 Token Client (initTokenClient) uses window.open() even with prompt: 'none'
+// and has no hidden-iframe flow; calling it on startup or in background opens OAuth tabs/popups
+// on Android Firefox and installed PWAs. Keep silent checks strictly in-memory without popups.
+export async function trySilentDriveTokenRefresh(_options?: {
   customClientId?: string;
   emailHint?: string;
 }): Promise<InMemoryGoogleToken | null> {
-  const existing = getValidMemoryAccessToken();
-  if (existing) return existing;
-
-  const { resolvedGisClientId } = getAuthAvailability(options?.customClientId);
-  if (!resolvedGisClientId || !navigator.onLine) {
-    return null;
-  }
-
-  try {
-    const { accessToken, expiresAtMs } = await requestGisToken({
-      clientId: resolvedGisClientId,
-      prompt: 'none',
-      hint: options?.emailHint,
-    });
-    memoryToken = {
-      accessToken,
-      expiresAtMs,
-      providerKind: 'gis',
-    };
-    return memoryToken;
-  } catch {
-    return null;
-  }
+  return getValidMemoryAccessToken();
 }
 
 export async function signOutFromGoogleDrive(): Promise<void> {

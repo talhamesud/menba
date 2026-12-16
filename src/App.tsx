@@ -30,10 +30,10 @@ import {
   getAuthAvailability,
   getValidMemoryAccessToken,
   isValidGoogleWebClientId,
+  preloadGisScript,
   signInWithGoogleForDrive,
   signOutFromGoogleDrive,
   subscribeFirebaseAuthUser,
-  trySilentDriveTokenRefresh,
 } from './services/googleAuthService';
 import {
   clearAllImagesFromStore,
@@ -1323,25 +1323,19 @@ export default function App() {
         return false;
       }
 
-      let tokenObj = options?.accessTokenOverride
+      const tokenObj = options?.accessTokenOverride
         ? { accessToken: options.accessTokenOverride }
         : getValidMemoryAccessToken();
-
-      if (!tokenObj && !options?.silentAuthOnly) {
-        const refreshed = await trySilentDriveTokenRefresh({
-          customClientId: syncProfileRef.current?.customClientId,
-          emailHint: syncProfileRef.current?.email,
-        });
-        if (refreshed) {
-          tokenObj = refreshed;
-          setHasMemoryToken(true);
-        }
-      }
 
       if (!tokenObj) {
         setHasMemoryToken(false);
         if (syncProfileRef.current) {
-          setSyncRunStatus('needs_auth');
+          setSyncRunStatus(navigator.onLine ? 'needs_auth' : 'offline');
+        }
+        if (options?.notifyOnSuccess) {
+          showToast(
+            'Google Drive eşitlemesi için Ayarlar’dan “Google Oturumunu Yenile” düğmesine dokunun.',
+          );
         }
         return false;
       }
@@ -1417,7 +1411,7 @@ export default function App() {
         setSyncError(msg);
         if (!getValidMemoryAccessToken()) {
           setHasMemoryToken(false);
-          setSyncRunStatus('needs_auth');
+          setSyncRunStatus(navigator.onLine ? 'needs_auth' : 'offline');
         } else {
           setSyncRunStatus('error');
         }
@@ -1448,21 +1442,23 @@ export default function App() {
       setLocalTombstones(tombs);
       setSyncConflicts(conflicts);
 
-      if (profile && profile.autoSyncEnabled && navigator.onLine) {
-        const silent = await trySilentDriveTokenRefresh({
-          customClientId: profile.customClientId,
-          emailHint: profile.email,
-        });
-        if (!mounted) return;
-        if (silent) {
-          setHasMemoryToken(true);
-          void executeDriveSync({ accessTokenOverride: silent.accessToken, silentAuthOnly: true });
-        } else {
-          setHasMemoryToken(false);
-          setSyncRunStatus('needs_auth');
+      const existingToken = getValidMemoryAccessToken();
+      if (profile && existingToken) {
+        setHasMemoryToken(true);
+        if (profile.autoSyncEnabled && navigator.onLine) {
+          void executeDriveSync({
+            accessTokenOverride: existingToken.accessToken,
+            silentAuthOnly: true,
+          });
+        } else if (!navigator.onLine) {
+          setSyncRunStatus('offline');
         }
-      } else if (profile && !navigator.onLine) {
-        setSyncRunStatus('offline');
+      } else if (profile) {
+        setHasMemoryToken(false);
+        setSyncRunStatus(navigator.onLine ? 'needs_auth' : 'offline');
+        if (navigator.onLine && getAuthAvailability(profile.customClientId).gis) {
+          preloadGisScript();
+        }
       }
     })();
 
@@ -1522,12 +1518,25 @@ export default function App() {
     if (!syncProfile?.autoSyncEnabled) return;
 
     const handleOnline = () => {
-      if (hasMemoryToken) {
+      if (hasMemoryToken && getValidMemoryAccessToken()) {
         void executeDriveSync({ silentAuthOnly: true });
+      } else if (syncProfileRef.current) {
+        setHasMemoryToken(false);
+        setSyncRunStatus('needs_auth');
       }
     };
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine && hasMemoryToken) {
+      if (document.visibilityState !== 'visible') return;
+      if (!getValidMemoryAccessToken()) {
+        if (hasMemoryToken) {
+          setHasMemoryToken(false);
+          if (syncProfileRef.current) {
+            setSyncRunStatus(navigator.onLine ? 'needs_auth' : 'offline');
+          }
+        }
+        return;
+      }
+      if (navigator.onLine && hasMemoryToken) {
         const lastMs = syncProfileRef.current?.lastSyncAt
           ? Date.parse(syncProfileRef.current.lastSyncAt)
           : 0;
@@ -1540,12 +1549,17 @@ export default function App() {
     window.addEventListener('online', handleOnline);
     document.addEventListener('visibilitychange', handleVisibility);
     const intervalId = window.setInterval(() => {
-      if (
-        document.visibilityState === 'visible' &&
-        navigator.onLine &&
-        getValidMemoryAccessToken() &&
-        !syncInFlightRef.current
-      ) {
+      if (document.visibilityState !== 'visible') return;
+      if (!getValidMemoryAccessToken()) {
+        if (hasMemoryToken) {
+          setHasMemoryToken(false);
+          if (syncProfileRef.current) {
+            setSyncRunStatus(navigator.onLine ? 'needs_auth' : 'offline');
+          }
+        }
+        return;
+      }
+      if (navigator.onLine && !syncInFlightRef.current) {
         void executeDriveSync({ silentAuthOnly: true });
       }
     }, 60_000);
@@ -1596,6 +1610,12 @@ export default function App() {
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Google Drive bağlantısı kurulamadı.';
         setSyncError(msg);
+        if (!getValidMemoryAccessToken()) {
+          setHasMemoryToken(false);
+          if (syncProfileRef.current) {
+            setSyncRunStatus(navigator.onLine ? 'needs_auth' : 'offline');
+          }
+        }
         showToast(msg);
       }
     },
@@ -1836,6 +1856,12 @@ export default function App() {
     syncConflicts.length,
     syncError,
   ]);
+
+  useEffect(() => {
+    if (activeSection === 'settings' && isOnline && syncStatusSummary.authModeAvailable.gis) {
+      preloadGisScript();
+    }
+  }, [activeSection, isOnline, syncStatusSummary.authModeAvailable.gis]);
 
   // Derived TopBar context
   const topBarTitle = useMemo(() => {

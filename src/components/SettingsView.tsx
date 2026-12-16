@@ -276,7 +276,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="inline-flex min-h-[38px] items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-white px-3.5 py-1.5 text-xs font-medium text-[#1f1f1f] hover:bg-[#f8f9fa] transition-colors disabled:opacity-50"
                   >
                     <GoogleGMark />
-                    <span>Oturumu Yenile ve Eşitle</span>
+                    <span>Google Oturumunu Yenile</span>
                   </button>
                 ) : (
                   <button
@@ -304,13 +304,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {syncStatus.connectionState === 'reauth_needed' && (
               <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                Güvenlik gereği tarayıcı oturum anahtarları yerel hafızada tutulmaz; sayfa
-                yenilendikten veya yaklaşık 1 saatlik süre dolduktan sonra eşitleme için{' '}
+                Güvenlik gereği erişim anahtarları tarayıcı belleğinde yalnızca geçici olarak
+                tutulur ve uygulama açıldığında otomatik izin penceresi açılmaz. Bulut eşitlemesini
+                sürdürmek için{' '}
                 <strong className="font-medium text-[var(--text-primary)]">
-                  Oturumu Yenile
+                  Google Oturumunu Yenile
                 </strong>{' '}
-                butonuna basmanız gerekir. Yerel düzenlemeleriniz bu sürede cihazınızda güvende
-                kalır.
+                düğmesine dokunun. Yerel verileriniz bu sürede cihazınızda güvende kalır ve
+                çevrimdışı kullanılmaya devam eder.
               </p>
             )}
 
