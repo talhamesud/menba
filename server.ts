@@ -566,15 +566,23 @@ async function searchWikimediaCommons(params: {
     if (!previewUrl || !insertUrl) continue;
 
     const ext = ii.extmetadata || {};
+    const shortName = stripHtmlToPlainText(ext.LicenseShortName?.value, 120);
+    const usageTerms = stripHtmlToPlainText(ext.UsageTerms?.value, 120);
+    const combinedLic = `${shortName} ${usageTerms}`.toLowerCase();
+    if (
+      /\b(fair use|all rights reserved|non-?commercial|no-?derivatives)\b/i.test(combinedLic) ||
+      /\bcc[-_\s]?by[-_\s]?(?:sa[-_\s]?)?(?:nc|nd)\b/i.test(combinedLic) ||
+      /^copyrighted$/i.test(shortName.trim())
+    ) {
+      continue;
+    }
+
     const fileName = (page.title || candidate.title).replace(/^File:/i, '').trim().slice(0, 180);
     const artistRaw = ext.Artist?.value || ext.Credit?.value;
     const photographerName =
-      stripHtmlToPlainText(artistRaw, 140) || 'Wikimedia Commons Katkıcısı';
+      stripHtmlToPlainText(artistRaw, 140) || 'Eser sahibi belirtilmemiş';
     const photographerUrl = extractFirstHrefFromHtml(ext.Artist?.value);
-    const licenseName =
-      stripHtmlToPlainText(ext.LicenseShortName?.value, 120) ||
-      stripHtmlToPlainText(ext.UsageTerms?.value, 120) ||
-      'Lisans bilgisi dosya sayfasında';
+    const licenseName = shortName || usageTerms || 'Lisans bilgisi eksik';
     const licenseUrl = sanitizeSafeExternalHttpsUrl(ext.LicenseUrl?.value);
     const sourceUrl =
       validateAllowedHttpsUrl(ii.descriptionurl, ALLOWED_SOURCE_PAGE_HOSTS) ||
@@ -755,22 +763,35 @@ async function createServer() {
     }
 
     try {
-      const imgResp = await fetchWithTimeout(safeImageUrl, {
-        headers: {
-          'User-Agent': WIKIMEDIA_USER_AGENT,
-          Accept: 'image/jpeg,image/png,image/webp,image/*',
-        },
-      });
-
-      if (imgResp.url) {
-        const finalSafeUrl = validateAllowedHttpsUrl(imgResp.url, ALLOWED_IMAGE_HOSTS);
-        if (!finalSafeUrl) {
+      let currentUrl = safeImageUrl;
+      let imgResp: globalThis.Response | null = null;
+      for (let hop = 0; hop < 4; hop++) {
+        const checkedUrl = validateAllowedHttpsUrl(currentUrl, ALLOWED_IMAGE_HOSTS);
+        if (!checkedUrl) {
           res.status(400).json({ error: 'Görsel yönlendirme adresi güvenlik doğrulamasından geçemedi.' });
           return;
         }
+        const candidateResp = await fetchWithTimeout(checkedUrl, {
+          redirect: 'manual',
+          headers: {
+            'User-Agent': WIKIMEDIA_USER_AGENT,
+            Accept: 'image/jpeg,image/png,image/webp,image/*',
+          },
+        });
+        if (candidateResp.status >= 300 && candidateResp.status < 400) {
+          const location = candidateResp.headers.get('location');
+          if (!location) {
+            res.status(502).json({ error: 'Görsel yönlendirme adresi eksik.' });
+            return;
+          }
+          currentUrl = new URL(location, checkedUrl).toString();
+          continue;
+        }
+        imgResp = candidateResp;
+        break;
       }
 
-      if (!imgResp.ok) {
+      if (!imgResp || !imgResp.ok) {
         res.status(502).json({ error: 'Seçilen görsel indirilemedi.' });
         return;
       }

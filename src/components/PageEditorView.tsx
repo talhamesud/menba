@@ -4,11 +4,10 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
-  ArrowLeft,
-  ArrowRight,
   Bell,
   BellPlus,
   Bold,
+  Captions,
   Check,
   CheckSquare,
   Clock,
@@ -34,10 +33,12 @@ import {
   Quote,
   Redo2,
   RefreshCw,
+  RemoveFormatting,
   Search,
   SeparatorHorizontal,
   SlidersHorizontal,
   Star,
+  Strikethrough,
   Tag,
   Trash2,
   Undo2,
@@ -146,9 +147,9 @@ interface PageEditorViewProps {
   onDeleteReminder: (reminder: Reminder) => void;
   onToggleReminderComplete: (reminderId: string) => void;
   onNotify?: (message: string) => void;
-  onBack: () => void;
-  onForward?: () => void;
-  canGoForward?: boolean;
+  onMobileEditingChange?: (editing: boolean) => void;
+  onMobileKeyboardChange?: (keyboardOpen: boolean) => void;
+  exitMobileEditingSignal?: number;
 }
 
 interface SerializedSelection {
@@ -185,6 +186,16 @@ interface ColorPickerState {
   top?: number;
   bottom?: number;
   width: number;
+}
+
+interface InlineFormattingPopupState {
+  left: number;
+  top: number;
+  bold: boolean;
+  italic: boolean;
+  strikethrough: boolean;
+  hasTextColor: boolean;
+  hasHighlightColor: boolean;
 }
 
 type ImageAlign = MediaAlign;
@@ -463,6 +474,48 @@ function readImageFigureAttrs(figure: HTMLElement): SelectedImageAttrs {
   return { align, width };
 }
 
+function normalizeImageCaptionText(raw: string): string {
+  return raw
+    .replace(/[\r\n\u200B]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 400);
+}
+
+function readImageFigureCaption(figure: HTMLElement): string {
+  const captionEl = figure.querySelector('figcaption.atlas-image-caption');
+  return captionEl ? normalizeImageCaptionText(captionEl.textContent || '') : '';
+}
+
+function writeImageFigureCaption(figure: HTMLElement, rawCaption: string): boolean {
+  const clean = normalizeImageCaptionText(rawCaption);
+  const existing = figure.querySelector('figcaption.atlas-image-caption');
+  const prevText = existing ? normalizeImageCaptionText(existing.textContent || '') : '';
+
+  if (!clean) {
+    if (!existing) return false;
+    existing.remove();
+    return true;
+  }
+
+  if (existing && prevText === clean) {
+    return false;
+  }
+
+  const target = existing || document.createElement('figcaption');
+  target.className = 'atlas-image-caption';
+  target.textContent = clean;
+  if (!existing) {
+    const img = figure.querySelector('img');
+    if (img) {
+      img.insertAdjacentElement('afterend', target);
+    } else {
+      figure.appendChild(target);
+    }
+  }
+  return true;
+}
+
 function insertFigureBlockAtRange(
   editor: HTMLElement,
   sourceRange: Range | null,
@@ -586,19 +639,24 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
   onDeleteReminder,
   onToggleReminderComplete,
   onNotify,
-  onBack,
-  onForward,
-  canGoForward = false,
+  onMobileEditingChange,
+  onMobileKeyboardChange,
+  exitMobileEditingSignal = 0,
 }) => {
   const editorRef = useRef<HTMLDivElement | null>(null);
   const titleTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const mobileToolScrollRef = useRef<HTMLDivElement | null>(null);
   const internalSearchInputRef = useRef<HTMLInputElement | null>(null);
   const externalUrlInputRef = useRef<HTMLInputElement | null>(null);
   const linkPreviewPopoverRef = useRef<HTMLDivElement | null>(null);
   const colorPickerPopoverRef = useRef<HTMLDivElement | null>(null);
   const textColorBtnRef = useRef<HTMLButtonElement | null>(null);
   const highlightColorBtnRef = useRef<HTMLButtonElement | null>(null);
+  const inlinePopupRef = useRef<HTMLDivElement | null>(null);
+  const inlinePopupTextColorBtnRef = useRef<HTMLButtonElement | null>(null);
+  const inlinePopupHighlightBtnRef = useRef<HTMLButtonElement | null>(null);
+  const inlinePopupRangeRef = useRef<Range | null>(null);
   const videoBtnRef = useRef<HTMLButtonElement | null>(null);
   const videoUrlInputRef = useRef<HTMLInputElement | null>(null);
   const dividerBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -612,6 +670,9 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
   const editingVideoFigureRef = useRef<HTMLElement | null>(null);
   const blockControlsRef = useRef<HTMLDivElement | null>(null);
   const mediaOverlayRef = useRef<HTMLDivElement | null>(null);
+  const captionEditorRef = useRef<HTMLDivElement | null>(null);
+  const captionInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const mouseDragSelectRef = useRef<{ active: boolean; startX: number; startY: number } | null>(null);
   const mediaResizeDragRef = useRef<{
     blockType: 'image' | 'video';
     figure: HTMLElement;
@@ -658,9 +719,40 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
   const isTouchInteractionRef = useRef<boolean>(false);
 
   const [title, setTitle] = useState(note.title);
-  const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
   const [tagInput, setTagInput] = useState('');
   const [showTagInput, setShowTagInput] = useState(false);
+
+  // Mobile Reading vs Editing mode & separate virtual keyboard tracking
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.innerWidth >= 1024,
+  );
+  const [isMobileEditing, setIsMobileEditing] = useState(false);
+  const [isMobileKeyboardOpen, setIsMobileKeyboardOpen] = useState(false);
+  const [mobileToolbarCanScrollRight, setMobileToolbarCanScrollRight] = useState(false);
+  const isMobileEditingRef = useRef(isMobileEditing);
+  isMobileEditingRef.current = isMobileEditing;
+  const latestContentHtmlRef = useRef(note.contentHtml);
+  latestContentHtmlRef.current = note.contentHtml;
+  const lastExitSignalRef = useRef(exitMobileEditingSignal);
+  const baselineViewportRef = useRef<{
+    orientation: 'portrait' | 'landscape';
+    width: number;
+    height: number;
+  } | null>(null);
+  const keyboardHasOpenedRef = useRef(false);
+  const keyboardCloseTimerRef = useRef<number | null>(null);
+  const lastAppResumeAtRef = useRef(0);
+  const lastToolbarInteractionAtRef = useRef(0);
+  const enteredMobileEditingAtRef = useRef(0);
+  const wasBackgroundedRef = useRef(false);
+  const hasActiveOverlayRef = useRef(false);
+  const evaluateViewportRef = useRef<(() => void) | null>(null);
+  const finishMobileEditingRef = useRef<(() => void) | null>(null);
+  const canEditCanvas = isDesktopViewport || isMobileEditing;
+  const [inlineFormattingPopup, setInlineFormattingPopup] =
+    useState<InlineFormattingPopupState | null>(null);
+  const inlineFormattingPopupRef = useRef<InlineFormattingPopupState | null>(null);
+  inlineFormattingPopupRef.current = inlineFormattingPopup;
 
   // Link popover state (avoiding window.prompt)
   const [showLinkPopover, setShowLinkPopover] = useState(false);
@@ -690,11 +782,21 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
   const selectedDividerEl = selectedBlock?.type === 'divider' ? selectedBlock.el : null;
 
   const [isImagePanelOpen, setIsImagePanelOpen] = useState(false);
+  const [isCaptionEditing, setIsCaptionEditing] = useState(false);
+  const [captionDraft, setCaptionDraft] = useState('');
+  const isCaptionEditingRef = useRef(isCaptionEditing);
+  isCaptionEditingRef.current = isCaptionEditing;
+  const captionDraftRef = useRef(captionDraft);
+  captionDraftRef.current = captionDraft;
   const [playingVideoEl, setPlayingVideoEl] = useState<HTMLElement | null>(null);
   const playingVideoElRef = useRef<HTMLElement | null>(null);
   playingVideoElRef.current = playingVideoEl;
 
   const [selectedImageMetaTick, setSelectedImageMetaTick] = useState(0);
+  const selectedImageCaption = useMemo(() => {
+    if (!selectedImageEl) return '';
+    return readImageFigureCaption(selectedImageEl);
+  }, [selectedImageEl, selectedImageMetaTick]);
   const [imageAttrs, setImageAttrs] = useState<SelectedImageAttrs>({
     align: 'center',
     width: 100,
@@ -748,6 +850,21 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
   // Horizontal divider popover state
   const [dividerPicker, setDividerPicker] = useState<DividerPickerPosition | null>(null);
 
+  const hasActiveOverlay = Boolean(
+    showLinkPopover ||
+      showVideoPopover ||
+      colorPicker ||
+      dividerPicker ||
+      imageSourceModal.open ||
+      cropTarget ||
+      coverEditorTarget ||
+      isImagePanelOpen ||
+      isCaptionEditing ||
+      confirmRemoveCoverOpen ||
+      selectedBlock,
+  );
+  hasActiveOverlayRef.current = hasActiveOverlay;
+
   // Network status (for non-destructive YouTube offline notice)
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -766,6 +883,25 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
 
   const noteMap = useMemo(() => new Map(allNotes.map((n) => [n.id, n])), [allNotes]);
   const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+  const currentFolderIconClass = useMemo(
+    () => getFolderIconClass(note.folderId ? folderMap.get(note.folderId)?.color : undefined),
+    [note.folderId, folderMap],
+  );
+  const folderOptions = useMemo(() => {
+    return folders
+      .map((f) => ({
+        id: f.id,
+        color: f.color,
+        label: getFolderPath(f.id, folders)
+          .map((p) => p.name)
+          .join(' / '),
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'tr'));
+  }, [folders]);
+  const outlineHeadings = useMemo(
+    () => extractOutlineHeadings(note.contentHtml),
+    [note.contentHtml],
+  );
   const workspaceImageIds = useMemo(() => collectWorkspaceImageIds(allNotes), [allNotes]);
   const selectedImageSource = useMemo(
     () => (selectedImageEl ? readFigureSourceMetadata(selectedImageEl) : undefined),
@@ -892,7 +1028,8 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       replacingImageFigureRef.current = null;
       editingVideoFigureRef.current = null;
       editingLinkAnchorRef.current = null;
-      setSaveState('saved');
+      inlinePopupRangeRef.current = null;
+      setInlineFormattingPopup(null);
       setShowLinkPopover(false);
       setIsEditingLink(false);
       setLinkError(null);
@@ -905,6 +1042,8 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       setDividerPicker(null);
       setSelectedBlock(null);
       setIsImagePanelOpen(false);
+      setIsCaptionEditing(false);
+      setCaptionDraft('');
       setPlayingVideoEl(null);
       setMediaOverlayRect(null);
       setImageSourceModal({ open: false, purpose: 'inline', mode: 'insert', targetFigure: null });
@@ -912,6 +1051,14 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       setDraggingBlockState(null);
       setCropTarget(null);
       setActiveStyles({ color: null, backgroundColor: null });
+      if (keyboardCloseTimerRef.current !== null) {
+        window.clearTimeout(keyboardCloseTimerRef.current);
+        keyboardCloseTimerRef.current = null;
+      }
+      keyboardHasOpenedRef.current = false;
+      wasBackgroundedRef.current = false;
+      setIsMobileEditing(false);
+      setIsMobileKeyboardOpen(false);
     }
   }, [note.id, note.title, note.contentHtml, syncInternalNoteLinks, syncCheckboxDomAttributes, syncHistoryMeta]);
 
@@ -1019,69 +1166,334 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
     }
   }, []);
 
-  // Keep mobile bottom editor toolbar cleanly positioned above virtual keyboard when active
+  // Keep viewport breakpoint, mobile toolbar scroll fade, and parent callbacks synced
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.visualViewport) return;
-    const vv = window.visualViewport;
-
-    const updateToolbarBottom = () => {
-      const bar = toolbarRef.current;
-      if (!bar) return;
-      if (window.innerWidth >= 1024) {
-        bar.style.removeProperty('--atlas-editor-bottom');
-        return;
-      }
-      const occludedBottom = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
-      if (occludedBottom > 80) {
-        bar.style.setProperty('--atlas-editor-bottom', `${Math.round(occludedBottom)}px`);
-        window.requestAnimationFrame(() => ensureCaretVisibleAboveToolbar('auto'));
-      } else {
-        bar.style.removeProperty('--atlas-editor-bottom');
+    if (typeof window === 'undefined') return;
+    const handleViewportWidth = () => {
+      const desktop = window.innerWidth >= 1024;
+      setIsDesktopViewport(desktop);
+      if (desktop) {
+        setIsMobileEditing(false);
+        setIsMobileKeyboardOpen(false);
       }
     };
+    window.addEventListener('resize', handleViewportWidth);
+    return () => window.removeEventListener('resize', handleViewportWidth);
+  }, []);
 
-    updateToolbarBottom();
-    vv.addEventListener('resize', updateToolbarBottom);
-    vv.addEventListener('scroll', updateToolbarBottom);
-    window.addEventListener('resize', updateToolbarBottom);
+  useEffect(() => {
+    onMobileEditingChange?.(!isDesktopViewport && isMobileEditing);
+  }, [isDesktopViewport, isMobileEditing, onMobileEditingChange]);
+
+  useEffect(() => {
+    onMobileKeyboardChange?.(!isDesktopViewport && isMobileKeyboardOpen);
+  }, [isDesktopViewport, isMobileKeyboardOpen, onMobileKeyboardChange]);
+
+  const updateMobileToolbarFade = useCallback(() => {
+    const el = mobileToolScrollRef.current;
+    if (!el) {
+      setMobileToolbarCanScrollRight(false);
+      return;
+    }
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    setMobileToolbarCanScrollRight(maxScroll > 4 && el.scrollLeft < maxScroll - 4);
+  }, []);
+
+  useEffect(() => {
+    if (!isMobileEditing || isDesktopViewport) return;
+    const raf = window.requestAnimationFrame(updateMobileToolbarFade);
+    window.addEventListener('resize', updateMobileToolbarFade);
     return () => {
-      vv.removeEventListener('resize', updateToolbarBottom);
-      vv.removeEventListener('scroll', updateToolbarBottom);
-      window.removeEventListener('resize', updateToolbarBottom);
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', updateMobileToolbarFade);
     };
-  }, [ensureCaretVisibleAboveToolbar]);
-
-  const folderOptions = useMemo(() => {
-    return folders
-      .map((f) => ({
-        id: f.id,
-        label: getFolderPath(f.id, folders)
-          .map((p) => p.name)
-          .join(' / '),
-      }))
-      .sort((a, b) => a.label.localeCompare(b.label, 'tr'));
-  }, [folders]);
-
-  const currentFolder = useMemo(
-    () => (note.folderId ? folders.find((f) => f.id === note.folderId) ?? null : null),
-    [note.folderId, folders],
-  );
-  const currentFolderIconClass = getFolderIconClass(currentFolder?.color);
-
-  const outlineHeadings = useMemo(() => extractOutlineHeadings(note.contentHtml), [note.contentHtml]);
-
-  const saveTimerRef = useRef<number | null>(null);
+  }, [isMobileEditing, isDesktopViewport, updateMobileToolbarFade]);
 
   const commitHtml = useCallback(() => {
     if (!editorRef.current) return;
     syncCheckboxDomAttributes(editorRef.current);
 
     const sanitized = sanitizeRichHtml(editorRef.current.innerHTML);
-    setSaveState('saving');
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     onUpdateNote(note.id, { contentHtml: sanitized });
-    saveTimerRef.current = window.setTimeout(() => setSaveState('saved'), 320);
   }, [note.id, onUpdateNote, syncCheckboxDomAttributes]);
+
+  const finishMobileEditing = useCallback(() => {
+    if (keyboardCloseTimerRef.current !== null) {
+      window.clearTimeout(keyboardCloseTimerRef.current);
+      keyboardCloseTimerRef.current = null;
+    }
+    keyboardHasOpenedRef.current = false;
+    wasBackgroundedRef.current = false;
+    const hadPendingTyping = historyTypingTimerRef.current !== null;
+    if (historyTypingTimerRef.current) {
+      window.clearTimeout(historyTypingTimerRef.current);
+      historyTypingTimerRef.current = null;
+    }
+    const editor = editorRef.current;
+    if (editor) {
+      syncCheckboxDomAttributes(editor);
+      const currentSanitized = sanitizeRichHtml(editor.innerHTML);
+      if (hadPendingTyping || currentSanitized !== latestContentHtmlRef.current) {
+        commitHtml();
+      }
+      editor.blur();
+    }
+    titleTextareaRef.current?.blur();
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      sel.removeAllRanges();
+    }
+    setShowLinkPopover(false);
+    setShowVideoPopover(false);
+    setColorPicker(null);
+    setDividerPicker(null);
+    setLinkPreview(null);
+    setSelectedBlock(null);
+    setIsImagePanelOpen(false);
+    setIsMobileKeyboardOpen(false);
+    setIsMobileEditing(false);
+  }, [syncCheckboxDomAttributes, commitHtml]);
+  finishMobileEditingRef.current = finishMobileEditing;
+
+  useEffect(() => {
+    if (exitMobileEditingSignal !== lastExitSignalRef.current) {
+      lastExitSignalRef.current = exitMobileEditingSignal;
+      if (isMobileEditingRef.current) {
+        finishMobileEditing();
+      }
+    }
+  }, [exitMobileEditingSignal, finishMobileEditing]);
+
+  useEffect(() => {
+    if (isMobileEditing && !isDesktopViewport) {
+      enteredMobileEditingAtRef.current = Date.now();
+      wasBackgroundedRef.current = false;
+      const raf = window.requestAnimationFrame(() => evaluateViewportRef.current?.());
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [isMobileEditing, isDesktopViewport]);
+
+  // Keep mobile bottom editor toolbar positioned above virtual keyboard & auto-return to Reading mode when keyboard truly closes
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const vv = window.visualViewport;
+
+    const clearKeyboardCloseTimer = () => {
+      if (keyboardCloseTimerRef.current !== null) {
+        window.clearTimeout(keyboardCloseTimerRef.current);
+        keyboardCloseTimerRef.current = null;
+      }
+    };
+
+    const measureViewport = () => {
+      const visibleHeight = vv ? vv.height : window.innerHeight;
+      const occludedBottom = vv
+        ? Math.max(0, window.innerHeight - (vv.height + vv.offsetTop))
+        : 0;
+      const orientation: 'portrait' | 'landscape' =
+        window.innerWidth > window.innerHeight ? 'landscape' : 'portrait';
+      const baseline = baselineViewportRef.current;
+
+      if (
+        !baseline ||
+        baseline.orientation !== orientation ||
+        Math.abs(window.innerWidth - baseline.width) > 40
+      ) {
+        baselineViewportRef.current = {
+          orientation,
+          width: window.innerWidth,
+          height: Math.max(window.innerHeight, visibleHeight),
+        };
+      } else if (!isMobileEditingRef.current && occludedBottom <= 40) {
+        baseline.height = Math.max(window.innerHeight, visibleHeight);
+      } else if (visibleHeight > baseline.height) {
+        baseline.height = visibleHeight;
+      }
+
+      const baselineHeight = baselineViewportRef.current?.height ?? visibleHeight;
+      const heightShrink = baselineHeight - visibleHeight;
+      // Distinguish real virtual keyboards (~220-400px) from Firefox Android address/bottom toolbar toggling (~56-130px)
+      const shrinkThreshold =
+        orientation === 'landscape'
+          ? Math.max(120, Math.round(baselineHeight * 0.25))
+          : Math.max(160, Math.round(baselineHeight * 0.22));
+      const keyboardVisible = occludedBottom > 80 || heightShrink >= shrinkThreshold;
+      return { occludedBottom, keyboardVisible };
+    };
+
+    const isFocusDroppedToDocument = () => {
+      const active = document.activeElement;
+      if (!active || active === document.body || active === document.documentElement) {
+        return true;
+      }
+      return false;
+    };
+
+    const canConfirmKeyboardClosed = (keyboardVisible: boolean) => {
+      if (!isMobileEditingRef.current || keyboardVisible) {
+        return false;
+      }
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) {
+        return false;
+      }
+      if (hasActiveOverlayRef.current) {
+        return false;
+      }
+      const now = Date.now();
+      if (now - lastAppResumeAtRef.current < 500) {
+        return false;
+      }
+      if (now - lastToolbarInteractionAtRef.current < 450) {
+        return false;
+      }
+      if (
+        toolbarRef.current &&
+        document.activeElement &&
+        toolbarRef.current.contains(document.activeElement)
+      ) {
+        return false;
+      }
+      if (keyboardHasOpenedRef.current) {
+        return true;
+      }
+      // Fallback for floating/no-resize keyboards where dismissing keyboard blurs editor/title back to body
+      return (
+        !wasBackgroundedRef.current &&
+        now - enteredMobileEditingAtRef.current >= 700 &&
+        isFocusDroppedToDocument()
+      );
+    };
+
+    const evaluateViewport = () => {
+      const bar = toolbarRef.current;
+      if (window.innerWidth >= 1024) {
+        clearKeyboardCloseTimer();
+        keyboardHasOpenedRef.current = false;
+        wasBackgroundedRef.current = false;
+        bar?.style.removeProperty('--atlas-editor-bottom');
+        setIsMobileKeyboardOpen(false);
+        return;
+      }
+
+      const { occludedBottom, keyboardVisible } = measureViewport();
+      setIsMobileKeyboardOpen(keyboardVisible);
+
+      if (bar) {
+        if (keyboardVisible) {
+          bar.style.setProperty('--atlas-editor-bottom', `${Math.round(occludedBottom)}px`);
+          window.requestAnimationFrame(() => ensureCaretVisibleAboveToolbar('auto'));
+        } else {
+          bar.style.removeProperty('--atlas-editor-bottom');
+        }
+      }
+
+      if (!isMobileEditingRef.current) {
+        clearKeyboardCloseTimer();
+        keyboardHasOpenedRef.current = false;
+        wasBackgroundedRef.current = false;
+        return;
+      }
+
+      if (keyboardVisible) {
+        keyboardHasOpenedRef.current = true;
+        wasBackgroundedRef.current = false;
+        clearKeyboardCloseTimer();
+        return;
+      }
+
+      if (canConfirmKeyboardClosed(keyboardVisible)) {
+        if (keyboardCloseTimerRef.current === null) {
+          keyboardCloseTimerRef.current = window.setTimeout(() => {
+            keyboardCloseTimerRef.current = null;
+            const fresh = measureViewport();
+            if (canConfirmKeyboardClosed(fresh.keyboardVisible)) {
+              finishMobileEditingRef.current?.();
+            } else if (
+              isMobileEditingRef.current &&
+              !fresh.keyboardVisible
+            ) {
+              evaluateViewportRef.current?.();
+            }
+          }, 220);
+        }
+      } else if (
+        !keyboardVisible &&
+        isMobileEditingRef.current &&
+        document.visibilityState === 'visible' &&
+        document.hasFocus() &&
+        !hasActiveOverlayRef.current &&
+        keyboardCloseTimerRef.current === null &&
+        (keyboardHasOpenedRef.current || (!wasBackgroundedRef.current && isFocusDroppedToDocument()))
+      ) {
+        const now = Date.now();
+        const resumeWait = Math.max(0, 500 - (now - lastAppResumeAtRef.current));
+        const toolbarWait = Math.max(0, 450 - (now - lastToolbarInteractionAtRef.current));
+        const entryWait = keyboardHasOpenedRef.current
+          ? 0
+          : Math.max(0, 700 - (now - enteredMobileEditingAtRef.current));
+        const waitMs = Math.max(220, resumeWait, toolbarWait, entryWait) + 20;
+        keyboardCloseTimerRef.current = window.setTimeout(() => {
+          keyboardCloseTimerRef.current = null;
+          evaluateViewportRef.current?.();
+        }, waitMs);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        wasBackgroundedRef.current = true;
+        clearKeyboardCloseTimer();
+        keyboardHasOpenedRef.current = false;
+      } else {
+        lastAppResumeAtRef.current = Date.now();
+        window.requestAnimationFrame(evaluateViewport);
+      }
+    };
+
+    const handleWindowBlur = () => {
+      // Do not treat brief window blur (IME/autofill sheet/system gesture) as keyboard close,
+      // and do not wipe keyboardHasOpenedRef so recovery still completes on focus return.
+      clearKeyboardCloseTimer();
+    };
+
+    const handleWindowFocus = () => {
+      lastAppResumeAtRef.current = Date.now();
+      window.requestAnimationFrame(evaluateViewport);
+    };
+
+    const handleDocumentFocusOut = () => {
+      if (isMobileEditingRef.current && window.innerWidth < 1024) {
+        window.requestAnimationFrame(evaluateViewport);
+      }
+    };
+
+    evaluateViewportRef.current = evaluateViewport;
+    evaluateViewport();
+    vv?.addEventListener('resize', evaluateViewport);
+    vv?.addEventListener('scroll', evaluateViewport);
+    window.addEventListener('resize', evaluateViewport);
+    window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('focus', handleWindowFocus);
+    document.addEventListener('focusout', handleDocumentFocusOut);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      evaluateViewportRef.current = null;
+      clearKeyboardCloseTimer();
+      vv?.removeEventListener('resize', evaluateViewport);
+      vv?.removeEventListener('scroll', evaluateViewport);
+      window.removeEventListener('resize', evaluateViewport);
+      window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('focus', handleWindowFocus);
+      document.removeEventListener('focusout', handleDocumentFocusOut);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [ensureCaretVisibleAboveToolbar]);
+
+  useEffect(() => {
+    if (!hasActiveOverlay && isMobileEditing && !isDesktopViewport) {
+      window.requestAnimationFrame(() => evaluateViewportRef.current?.());
+    }
+  }, [hasActiveOverlay, isMobileEditing, isDesktopViewport]);
 
   // Unified Undo/Redo helpers
   const commitSnapshotToHistory = useCallback(
@@ -1224,7 +1636,6 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
 
   useEffect(() => {
     return () => {
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       if (historyTypingTimerRef.current) window.clearTimeout(historyTypingTimerRef.current);
       if (hoverOpenTimerRef.current) window.clearTimeout(hoverOpenTimerRef.current);
       if (hoverCloseTimerRef.current) window.clearTimeout(hoverCloseTimerRef.current);
@@ -1235,10 +1646,7 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
   const handleTitleChange = (rawTitle: string) => {
     const nextTitle = rawTitle.replace(/\r?\n/g, ' ');
     setTitle(nextTitle);
-    setSaveState('saving');
     onUpdateNote(note.id, { title: nextTitle });
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => setSaveState('saved'), 300);
   };
 
   const execCommand = (command: string, value?: string) => {
@@ -1452,30 +1860,45 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
     return () => document.removeEventListener('selectionchange', handleSelectionChange);
   }, [syncActiveStylesFromRange]);
 
-  const computeColorPickerPosition = useCallback((mode: ColorPickerMode): ColorPickerState => {
-    const width =
-      mode === 'text' ? Math.min(264, window.innerWidth - 16) : Math.min(244, window.innerWidth - 16);
-    const toolbarRect = toolbarRef.current?.getBoundingClientRect();
-    const btnRect = (
-      mode === 'text' ? textColorBtnRef.current : highlightColorBtnRef.current
-    )?.getBoundingClientRect();
+  const computeColorPickerPosition = useCallback(
+    (mode: ColorPickerMode, customAnchorEl?: HTMLElement | null): ColorPickerState => {
+      const width =
+        mode === 'text' ? Math.min(264, window.innerWidth - 16) : Math.min(244, window.innerWidth - 16);
+      const toolbarRect = toolbarRef.current?.getBoundingClientRect();
+      const customRect = customAnchorEl?.getBoundingClientRect();
+      const btnRect =
+        customRect ??
+        (mode === 'text' ? textColorBtnRef.current : highlightColorBtnRef.current)?.getBoundingClientRect();
 
-    const left = btnRect
-      ? Math.max(8, Math.min(btnRect.left, window.innerWidth - width - 8))
-      : Math.max(8, Math.round((window.innerWidth - width) / 2));
+      const left = btnRect
+        ? Math.max(8, Math.min(btnRect.left, window.innerWidth - width - 8))
+        : Math.max(8, Math.round((window.innerWidth - width) / 2));
 
-    if (window.innerWidth < 1024 && toolbarRect) {
-      const bottom = Math.max(8, Math.round(window.innerHeight - toolbarRect.top + 8));
-      return { mode, left, bottom, width };
-    }
+      if (customRect) {
+        const estimatedHeight = mode === 'text' ? 250 : 140;
+        const spaceBelow = window.innerHeight - customRect.bottom - 12;
+        if (spaceBelow < estimatedHeight && customRect.top - 64 > spaceBelow) {
+          const bottom = Math.max(12, Math.round(window.innerHeight - customRect.top + 8));
+          return { mode, left, bottom, width };
+        }
+        const top = Math.max(60, Math.round(customRect.bottom + 8));
+        return { mode, left, top, width };
+      }
 
-    const top = toolbarRect ? Math.max(60, Math.round(toolbarRect.bottom + 8)) : 112;
-    return { mode, left, top, width };
-  }, []);
+      if (window.innerWidth < 1024 && toolbarRect) {
+        const bottom = Math.max(8, Math.round(window.innerHeight - toolbarRect.top + 8));
+        return { mode, left, bottom, width };
+      }
+
+      const top = toolbarRect ? Math.max(60, Math.round(toolbarRect.bottom + 8)) : 112;
+      return { mode, left, top, width };
+    },
+    [],
+  );
 
   const toggleColorPicker = useCallback(
-    (mode: ColorPickerMode) => {
-      if (colorPicker?.mode === mode) {
+    (mode: ColorPickerMode, customAnchorEl?: HTMLElement | null) => {
+      if (colorPicker?.mode === mode && !customAnchorEl) {
         setColorPicker(null);
         return;
       }
@@ -1491,6 +1914,12 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
         editor.contains(selection.getRangeAt(0).commonAncestorContainer)
       ) {
         rangeToSave = selection.getRangeAt(0).cloneRange();
+      } else if (
+        editor &&
+        inlinePopupRangeRef.current &&
+        editor.contains(inlinePopupRangeRef.current.commonAncestorContainer)
+      ) {
+        rangeToSave = inlinePopupRangeRef.current.cloneRange();
       } else if (
         editor &&
         lastEditorRangeRef.current &&
@@ -1514,7 +1943,7 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       setShowVideoPopover(false);
       setDividerPicker(null);
       setLinkPreview(null);
-      setColorPicker(computeColorPickerPosition(mode));
+      setColorPicker(computeColorPickerPosition(mode, customAnchorEl));
     },
     [colorPicker, computeColorPickerPosition, syncActiveStylesFromRange],
   );
@@ -1529,6 +1958,8 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       if (colorPickerPopoverRef.current?.contains(target)) return;
       if (textColorBtnRef.current?.contains(target)) return;
       if (highlightColorBtnRef.current?.contains(target)) return;
+      if (inlinePopupTextColorBtnRef.current?.contains(target)) return;
+      if (inlinePopupHighlightBtnRef.current?.contains(target)) return;
       setColorPicker(null);
     };
 
@@ -1602,6 +2033,19 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
         selection.addRange(result.range);
         savedStyleRangeRef.current = result.range.cloneRange();
         lastEditorRangeRef.current = result.range.cloneRange();
+        if (inlineFormattingPopupRef.current) {
+          inlinePopupRangeRef.current = result.range.cloneRange();
+          const nextStyles = getSelectionInlineStyles(editor, result.range);
+          setInlineFormattingPopup((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  hasTextColor: Boolean(nextStyles.color),
+                  hasHighlightColor: Boolean(nextStyles.backgroundColor),
+                }
+              : null,
+          );
+        }
       }
       lastObservedSelectionRef.current = captureEditorSelection(editor);
       syncActiveStylesFromRange(result.range);
@@ -1655,6 +2099,19 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       playingVideoEl.setAttribute('data-playing', 'true');
     }
   }, [playingVideoEl]);
+
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.querySelectorAll('[data-caption-editing="true"]').forEach((node) => {
+      if (!(isCaptionEditing && node === selectedImageEl)) {
+        node.removeAttribute('data-caption-editing');
+      }
+    });
+    if (isCaptionEditing && selectedImageEl && editor.contains(selectedImageEl)) {
+      selectedImageEl.setAttribute('data-caption-editing', 'true');
+    }
+  }, [isCaptionEditing, selectedImageEl]);
 
   // Embedded block (image, video, divider) selection overlay, alignment, proportional resize & deletion
   const refreshSelectedBlockOverlay = useCallback(() => {
@@ -1724,12 +2181,26 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       if (reorderDragRef.current || mediaResizeDragRef.current) return;
       const target = e.target as Node | null;
       if (!target) return;
+      if (captionEditorRef.current?.contains(target)) return;
       if (selectedBlock.el.contains(target)) return;
       if (blockControlsRef.current?.contains(target)) return;
       if (mediaOverlayRef.current?.contains(target)) return;
       if (toolbarRef.current?.contains(target)) return;
+
+      if (isCaptionEditingRef.current && selectedBlock.type === 'image') {
+        const changed = writeImageFigureCaption(selectedBlock.el, captionDraftRef.current);
+        if (changed) {
+          flushPendingTypingSnapshot();
+          setSelectedImageMetaTick((v) => v + 1);
+          commitSnapshotToHistory();
+          commitHtml();
+        }
+      }
+
       setSelectedBlock(null);
       setIsImagePanelOpen(false);
+      setIsCaptionEditing(false);
+      setCaptionDraft('');
       setPlayingVideoEl(null);
     };
 
@@ -1750,7 +2221,64 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       window.visualViewport?.removeEventListener('resize', update);
       document.removeEventListener('pointerdown', handlePointerDownOutside, true);
     };
-  }, [selectedBlock, refreshSelectedBlockOverlay]);
+  }, [
+    selectedBlock,
+    refreshSelectedBlockOverlay,
+    flushPendingTypingSnapshot,
+    commitSnapshotToHistory,
+    commitHtml,
+  ]);
+
+  const openCaptionEditorForImage = useCallback(
+    (figure?: HTMLElement | null) => {
+      const targetFigure = figure || selectedImageEl;
+      if (!targetFigure || !editorRef.current?.contains(targetFigure)) return;
+      setSelectedBlock({ type: 'image', el: targetFigure });
+      setPlayingVideoEl(null);
+      setIsImagePanelOpen(false);
+      setCaptionDraft(readImageFigureCaption(targetFigure));
+      setIsCaptionEditing(true);
+      window.requestAnimationFrame(() => {
+        refreshSelectedBlockOverlay();
+        const input = captionInputRef.current;
+        if (input) {
+          input.focus({ preventScroll: true });
+          const len = input.value.length;
+          input.setSelectionRange(len, len);
+          input.style.height = 'auto';
+          input.style.height = `${Math.min(120, Math.max(32, input.scrollHeight))}px`;
+          captionEditorRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      });
+    },
+    [selectedImageEl, refreshSelectedBlockOverlay],
+  );
+
+  const saveCaptionEdit = useCallback(
+    (nextValue?: string) => {
+      const targetFigure = selectedImageEl;
+      const valueToSave = nextValue !== undefined ? nextValue : captionDraftRef.current;
+      if (targetFigure && editorRef.current?.contains(targetFigure)) {
+        const changed = writeImageFigureCaption(targetFigure, valueToSave);
+        if (changed) {
+          flushPendingTypingSnapshot();
+          setSelectedImageMetaTick((v) => v + 1);
+          commitSnapshotToHistory();
+          commitHtml();
+        }
+      }
+      setIsCaptionEditing(false);
+      setCaptionDraft('');
+      window.requestAnimationFrame(refreshSelectedBlockOverlay);
+    },
+    [
+      selectedImageEl,
+      flushPendingTypingSnapshot,
+      commitSnapshotToHistory,
+      commitHtml,
+      refreshSelectedBlockOverlay,
+    ],
+  );
 
   const applySelectedImageUpdate = useCallback(
     (patch: Partial<SelectedImageAttrs>, commit = true) => {
@@ -1854,6 +2382,8 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
 
     setSelectedBlock(null);
     setIsImagePanelOpen(false);
+    setIsCaptionEditing(false);
+    setCaptionDraft('');
     setPlayingVideoEl(null);
     setMediaOverlayRect(null);
 
@@ -1989,6 +2519,9 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
         ? readImageFigureAttrs(figure).align
         : readYouTubeVideoFigureAttrs(figure).align;
     const minWidthPct = selectedBlock.type === 'video' ? 30 : 20;
+    if (isCaptionEditingRef.current) {
+      setIsCaptionEditing(false);
+    }
     flushPendingTypingSnapshot();
 
     mediaResizeDragRef.current = {
@@ -2922,6 +3455,9 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       drag.lastX = clientX;
       drag.lastY = clientY;
       suppressNextClickRef.current = true;
+      if (isCaptionEditingRef.current) {
+        setIsCaptionEditing(false);
+      }
 
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         try {
@@ -3415,8 +3951,16 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
     const managedBlock = target.closest(ATLAS_MANAGED_BLOCK_SELECTOR) as HTMLElement | null;
 
     if (checkBoxWrapper || isCheckboxInput || managedBlock) {
+      mouseDragSelectRef.current = null;
       // Prevent contentEditable from placing a text caret inside checkbox or managed block wrapper
       e.preventDefault();
+      return;
+    }
+
+    if (isDesktopViewport && canEditCanvas && e.button === 0) {
+      mouseDragSelectRef.current = { active: true, startX: e.clientX, startY: e.clientY };
+    } else {
+      mouseDragSelectRef.current = null;
     }
   };
 
@@ -3626,58 +4170,8 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
 
     const editor = editorRef.current;
     const target = e.target as HTMLElement;
-    const managedBlock = target.closest(ATLAS_MANAGED_BLOCK_SELECTOR) as HTMLElement | null;
-    if (managedBlock && editor?.contains(managedBlock)) {
-      e.preventDefault();
-      const selection = window.getSelection();
-      if (selection && selection.rangeCount > 0) {
-        selection.removeAllRanges();
-      }
-      setColorPicker(null);
-      setLinkPreview(null);
-      setShowLinkPopover(false);
-      setShowVideoPopover(false);
-      setDividerPicker(null);
 
-      const blockType: ManagedBlockType = managedBlock.matches('figure.atlas-image-block')
-        ? 'image'
-        : managedBlock.matches('figure.atlas-video-block')
-          ? 'video'
-          : 'divider';
-
-      if (blockType === 'image') {
-        setImageAttrs(readImageFigureAttrs(managedBlock));
-        setPlayingVideoEl(null);
-        if (selectedBlockRef.current?.el !== managedBlock) {
-          setIsImagePanelOpen(false);
-        }
-        setSelectedBlock({ type: 'image', el: managedBlock });
-      } else if (blockType === 'video') {
-        setIsImagePanelOpen(false);
-        setVideoAttrs(readYouTubeVideoFigureAttrs(managedBlock));
-        if (selectedBlockRef.current?.el === managedBlock && playingVideoElRef.current !== managedBlock) {
-          // 2nd tap without dragging activates interactive playback
-          setPlayingVideoEl(managedBlock);
-        } else if (playingVideoElRef.current !== managedBlock) {
-          setPlayingVideoEl(null);
-        }
-        setSelectedBlock({ type: 'video', el: managedBlock });
-      } else {
-        setIsImagePanelOpen(false);
-        setDividerStyleAttr(readDividerStyle(managedBlock));
-        setPlayingVideoEl(null);
-        setSelectedBlock({ type: 'divider', el: managedBlock });
-      }
-      return;
-    }
-
-    const hadSelectedBlock = Boolean(selectedBlock);
-    if (hadSelectedBlock) {
-      setSelectedBlock(null);
-      setIsImagePanelOpen(false);
-      setPlayingVideoEl(null);
-    }
-
+    // 1. Checkboxes always toggle cleanly (even in mobile Reading mode without opening keyboard)
     const checkBoxWrapper = target.closest('.atlas-check-box');
     const isCheckboxInput =
       target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'checkbox';
@@ -3688,7 +4182,6 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
         : checkBoxWrapper?.querySelector<HTMLInputElement>('input[type="checkbox"]');
       if (checkbox) {
         flushPendingTypingSnapshot();
-        // Native click already toggled the input when clicked directly; toggle manually if wrapper padding was clicked
         if (!isCheckboxInput) {
           checkbox.checked = !checkbox.checked;
         }
@@ -3701,7 +4194,6 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
         } else {
           checkbox.removeAttribute('checked');
         }
-        // Clear any stray caret inside the checkbox wrapper
         const selection = window.getSelection();
         if (selection && checkBoxWrapper && selection.anchorNode && checkBoxWrapper.contains(selection.anchorNode)) {
           selection.removeAllRanges();
@@ -3712,6 +4204,7 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       return;
     }
 
+    // 2. Links always navigate cleanly (even in mobile Reading mode without opening keyboard)
     const anchor = target.closest('a') as HTMLAnchorElement | null;
     if (anchor && editor?.contains(anchor)) {
       const selection = window.getSelection();
@@ -3741,6 +4234,151 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
         openExternalUrlSafely(rawHref);
       }
       return;
+    }
+
+    const managedBlock = target.closest(ATLAS_MANAGED_BLOCK_SELECTOR) as HTMLElement | null;
+
+    // 3. Mobile Reading Mode -> Video plays cleanly without keyboard; tapping text/blocks enters Editing Mode
+    if (!canEditCanvas && editor) {
+      if (managedBlock && editor.contains(managedBlock) && managedBlock.matches('figure.atlas-video-block')) {
+        e.preventDefault();
+        setPlayingVideoEl((prev) => (prev === managedBlock ? null : managedBlock));
+        return;
+      }
+
+      // Synchronously enable contentEditable inside user tap gesture so Android Firefox/Chrome opens keyboard
+      editor.contentEditable = 'true';
+      setIsMobileEditing(true);
+
+      if (managedBlock && editor.contains(managedBlock)) {
+        e.preventDefault();
+        if (managedBlock.matches('figure.atlas-image-block')) {
+          setImageAttrs(readImageFigureAttrs(managedBlock));
+          setPlayingVideoEl(null);
+          setIsImagePanelOpen(false);
+          setSelectedBlock({ type: 'image', el: managedBlock });
+          if (target.closest('figcaption.atlas-image-caption')) {
+            openCaptionEditorForImage(managedBlock);
+          } else {
+            setIsCaptionEditing(false);
+          }
+        } else {
+          setIsImagePanelOpen(false);
+          setIsCaptionEditing(false);
+          setDividerStyleAttr(readDividerStyle(managedBlock));
+          setPlayingVideoEl(null);
+          setSelectedBlock({ type: 'divider', el: managedBlock });
+        }
+        return;
+      }
+
+      let tappedRange: Range | null = null;
+      const docWithCaret = document as Document & {
+        caretRangeFromPoint?: (x: number, y: number) => Range | null;
+        caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+      };
+      if (typeof docWithCaret.caretRangeFromPoint === 'function') {
+        tappedRange = docWithCaret.caretRangeFromPoint(e.clientX, e.clientY);
+      } else if (typeof docWithCaret.caretPositionFromPoint === 'function') {
+        const pos = docWithCaret.caretPositionFromPoint(e.clientX, e.clientY);
+        if (pos?.offsetNode) {
+          tappedRange = document.createRange();
+          const maxOffset =
+            pos.offsetNode.nodeType === Node.TEXT_NODE
+              ? (pos.offsetNode.textContent?.length ?? 0)
+              : pos.offsetNode.childNodes.length;
+          tappedRange.setStart(pos.offsetNode, Math.min(pos.offset, maxOffset));
+          tappedRange.collapse(true);
+        }
+      }
+
+      const rangeNode = tappedRange?.startContainer ?? null;
+      const rangeEl = rangeNode instanceof HTMLElement ? rangeNode : rangeNode?.parentElement ?? null;
+      const rangeValidInText =
+        tappedRange &&
+        rangeNode &&
+        editor.contains(rangeNode) &&
+        rangeNode !== editor &&
+        !rangeEl?.closest(ATLAS_MANAGED_BLOCK_SELECTOR) &&
+        !rangeEl?.closest('.atlas-check-box');
+
+      if (rangeValidInText && tappedRange) {
+        editor.focus({ preventScroll: true });
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(tappedRange);
+        }
+        lastEditorRangeRef.current = tappedRange.cloneRange();
+        lastObservedSelectionRef.current = captureEditorSelection(editor);
+        window.setTimeout(() => ensureCaretVisibleAboveToolbar('smooth'), 180);
+      } else {
+        focusEditableBlockNearTap(e.clientY);
+      }
+      return;
+    }
+
+    if (managedBlock && editor?.contains(managedBlock)) {
+      e.preventDefault();
+      const selection = window.getSelection();
+      if (selection && selection.rangeCount > 0) {
+        selection.removeAllRanges();
+      }
+      setColorPicker(null);
+      setLinkPreview(null);
+      setShowLinkPopover(false);
+      setShowVideoPopover(false);
+      setDividerPicker(null);
+
+      const blockType: ManagedBlockType = managedBlock.matches('figure.atlas-image-block')
+        ? 'image'
+        : managedBlock.matches('figure.atlas-video-block')
+          ? 'video'
+          : 'divider';
+
+      if (blockType === 'image') {
+        setImageAttrs(readImageFigureAttrs(managedBlock));
+        setPlayingVideoEl(null);
+        if (selectedBlockRef.current?.el !== managedBlock) {
+          setIsImagePanelOpen(false);
+        }
+        setSelectedBlock({ type: 'image', el: managedBlock });
+        if (target.closest('figcaption.atlas-image-caption')) {
+          openCaptionEditorForImage(managedBlock);
+        } else if (selectedBlockRef.current?.el !== managedBlock) {
+          setIsCaptionEditing(false);
+        }
+      } else if (blockType === 'video') {
+        setIsImagePanelOpen(false);
+        setIsCaptionEditing(false);
+        setVideoAttrs(readYouTubeVideoFigureAttrs(managedBlock));
+        if (selectedBlockRef.current?.el === managedBlock && playingVideoElRef.current !== managedBlock) {
+          // 2nd tap without dragging activates interactive playback
+          setPlayingVideoEl(managedBlock);
+        } else if (playingVideoElRef.current !== managedBlock) {
+          setPlayingVideoEl(null);
+        }
+        setSelectedBlock({ type: 'video', el: managedBlock });
+      } else {
+        setIsImagePanelOpen(false);
+        setIsCaptionEditing(false);
+        setDividerStyleAttr(readDividerStyle(managedBlock));
+        setPlayingVideoEl(null);
+        setSelectedBlock({ type: 'divider', el: managedBlock });
+      }
+      return;
+    }
+
+    const hadSelectedBlock = Boolean(selectedBlock);
+    if (hadSelectedBlock) {
+      if (isCaptionEditingRef.current && selectedBlock?.type === 'image') {
+        saveCaptionEdit();
+      } else {
+        setIsCaptionEditing(false);
+      }
+      setSelectedBlock(null);
+      setIsImagePanelOpen(false);
+      setPlayingVideoEl(null);
     }
 
     // Ensure mobile & desktop taps below or around a managed block reliably place an editable caret
@@ -3781,6 +4419,359 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       }
     }
   };
+
+  // Desktop-only double-click mini formatting popup helpers
+  const readInlinePopupFormatFlags = useCallback((range: Range | null) => {
+    const editor = editorRef.current;
+    const styles = editor && range ? getSelectionInlineStyles(editor, range) : { color: null, backgroundColor: null };
+    let bold = false;
+    let italic = false;
+    let strikethrough = false;
+    try {
+      bold = document.queryCommandState('bold');
+      italic = document.queryCommandState('italic');
+      strikethrough = document.queryCommandState('strikeThrough');
+    } catch {
+      // Ignore queryCommandState failure on unsupported ranges
+    }
+    return {
+      bold,
+      italic,
+      strikethrough,
+      hasTextColor: Boolean(styles.color),
+      hasHighlightColor: Boolean(styles.backgroundColor),
+    };
+  }, []);
+
+  const getSelectionBoundingRect = (range: Range): DOMRect | null => {
+    const rects = range.getClientRects();
+    for (let i = 0; i < rects.length; i++) {
+      if (rects[i].width > 0 || rects[i].height > 0) {
+        // Compute tight bounding box across all non-empty line rects
+        let top = rects[i].top;
+        let bottom = rects[i].bottom;
+        let left = rects[i].left;
+        let right = rects[i].right;
+        for (let j = i + 1; j < rects.length; j++) {
+          if (rects[j].width === 0 && rects[j].height === 0) continue;
+          top = Math.min(top, rects[j].top);
+          bottom = Math.max(bottom, rects[j].bottom);
+          left = Math.min(left, rects[j].left);
+          right = Math.max(right, rects[j].right);
+        }
+        return new DOMRect(left, top, right - left, bottom - top);
+      }
+    }
+    const bound = range.getBoundingClientRect();
+    return bound.width > 0 || bound.height > 0 ? bound : null;
+  };
+
+  const computeInlinePopupPosition = (rect: DOMRect, width = 264, height = 40) => {
+    const minTop = 64;
+    const maxTop = Math.max(minTop, window.innerHeight - height - 12);
+    const gap = 10;
+    const left = Math.max(
+      12,
+      Math.min(Math.round(rect.left + rect.width / 2 - width / 2), window.innerWidth - width - 12),
+    );
+    let top = Math.round(rect.top - height - gap);
+    if (top < minTop) {
+      top = Math.round(rect.bottom + gap);
+    }
+    top = Math.max(minTop, Math.min(maxTop, top));
+    return { left, top };
+  };
+
+  const openInlinePopupFromSelection = useCallback(() => {
+    if (!isDesktopViewport || !canEditCanvas) return;
+    if (reorderDragRef.current || mediaResizeDragRef.current || isTouchInteractionRef.current) return;
+    const editor = editorRef.current;
+    if (!editor) return;
+
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    if (
+      !editor.contains(range.commonAncestorContainer) ||
+      !editor.contains(range.startContainer) ||
+      !editor.contains(range.endContainer)
+    ) {
+      return;
+    }
+    if (!selection.toString().trim()) return;
+
+    const startEl =
+      range.startContainer instanceof HTMLElement
+        ? range.startContainer
+        : range.startContainer.parentElement;
+    const endEl =
+      range.endContainer instanceof HTMLElement
+        ? range.endContainer
+        : range.endContainer.parentElement;
+    if (startEl?.closest('.atlas-check-box') && endEl?.closest('.atlas-check-box')) {
+      return;
+    }
+
+    const rect = getSelectionBoundingRect(range);
+    if (!rect) return;
+
+    const cloned = range.cloneRange();
+    inlinePopupRangeRef.current = cloned;
+    lastEditorRangeRef.current = cloned;
+    syncActiveStylesFromRange(cloned);
+    const pos = computeInlinePopupPosition(rect);
+    const flags = readInlinePopupFormatFlags(cloned);
+    setInlineFormattingPopup({
+      left: pos.left,
+      top: pos.top,
+      ...flags,
+    });
+  }, [isDesktopViewport, canEditCanvas, syncActiveStylesFromRange, readInlinePopupFormatFlags]);
+
+  const handleEditorDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isDesktopViewport || !canEditCanvas) return;
+    const editor = editorRef.current;
+    const target = e.target as HTMLElement | null;
+    if (!editor || !target || !editor.contains(target)) return;
+    if (
+      target.closest(ATLAS_MANAGED_BLOCK_SELECTOR) ||
+      target.closest('.atlas-check-box') ||
+      target.tagName === 'INPUT'
+    ) {
+      return;
+    }
+
+    window.requestAnimationFrame(() => {
+      openInlinePopupFromSelection();
+    });
+  };
+
+  useEffect(() => {
+    if (!isDesktopViewport || !canEditCanvas) {
+      mouseDragSelectRef.current = null;
+      return;
+    }
+
+    const handleWindowMouseUp = (e: MouseEvent) => {
+      const dragMeta = mouseDragSelectRef.current;
+      mouseDragSelectRef.current = null;
+      if (!dragMeta?.active || e.button !== 0) return;
+
+      window.requestAnimationFrame(() => {
+        openInlinePopupFromSelection();
+      });
+    };
+
+    const handleWindowBlur = () => {
+      mouseDragSelectRef.current = null;
+    };
+
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, [isDesktopViewport, canEditCanvas, openInlinePopupFromSelection]);
+
+  const restoreInlinePopupSelection = useCallback((): Range | null => {
+    const editor = editorRef.current;
+    const selection = window.getSelection();
+    if (!editor || !selection) return null;
+
+    if (
+      selection.rangeCount > 0 &&
+      !selection.isCollapsed &&
+      editor.contains(selection.getRangeAt(0).commonAncestorContainer)
+    ) {
+      const current = selection.getRangeAt(0).cloneRange();
+      inlinePopupRangeRef.current = current;
+      return current;
+    }
+
+    const saved = inlinePopupRangeRef.current;
+    if (saved && editor.contains(saved.commonAncestorContainer)) {
+      selection.removeAllRanges();
+      selection.addRange(saved);
+      return saved.cloneRange();
+    }
+
+    return null;
+  }, []);
+
+  const applyInlinePopupCommand = useCallback(
+    (command: 'bold' | 'italic' | 'strikeThrough') => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      editor.focus({ preventScroll: true });
+      const activeRange = restoreInlinePopupSelection();
+      if (!activeRange) {
+        setInlineFormattingPopup(null);
+        return;
+      }
+
+      flushPendingTypingSnapshot();
+      document.execCommand(command, false);
+
+      const selection = window.getSelection();
+      let updatedRange: Range | null = activeRange;
+      if (selection && selection.rangeCount > 0 && editor.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+        updatedRange = selection.getRangeAt(0).cloneRange();
+      }
+      inlinePopupRangeRef.current = updatedRange;
+      lastEditorRangeRef.current = updatedRange;
+      lastObservedSelectionRef.current = captureEditorSelection(editor);
+      syncActiveStylesFromRange(updatedRange);
+      const flags = readInlinePopupFormatFlags(updatedRange);
+      setInlineFormattingPopup((prev) => (prev ? { ...prev, ...flags } : null));
+      commitSnapshotToHistory();
+      commitHtml();
+    },
+    [
+      commitHtml,
+      commitSnapshotToHistory,
+      flushPendingTypingSnapshot,
+      readInlinePopupFormatFlags,
+      restoreInlinePopupSelection,
+      syncActiveStylesFromRange,
+    ],
+  );
+
+  const applyInlinePopupClearFormatting = useCallback(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus({ preventScroll: true });
+    let workingRange = restoreInlinePopupSelection();
+    if (!workingRange) {
+      setInlineFormattingPopup(null);
+      return;
+    }
+
+    flushPendingTypingSnapshot();
+
+    const colorRes = applyInlineStyleToRange(editor, workingRange, 'color', null);
+    if (colorRes.range) {
+      workingRange = colorRes.range;
+    }
+    const bgRes = applyInlineStyleToRange(editor, workingRange, 'backgroundColor', null);
+    if (bgRes.range) {
+      workingRange = bgRes.range;
+    }
+
+    const selection = window.getSelection();
+    if (selection && editor.contains(workingRange.commonAncestorContainer)) {
+      selection.removeAllRanges();
+      selection.addRange(workingRange);
+    }
+
+    document.execCommand('removeFormat', false);
+
+    if (selection && selection.rangeCount > 0 && editor.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+      workingRange = selection.getRangeAt(0).cloneRange();
+    }
+
+    inlinePopupRangeRef.current = workingRange;
+    lastEditorRangeRef.current = workingRange;
+    lastObservedSelectionRef.current = captureEditorSelection(editor);
+    syncActiveStylesFromRange(workingRange);
+    const flags = readInlinePopupFormatFlags(workingRange);
+    setInlineFormattingPopup((prev) => (prev ? { ...prev, ...flags } : null));
+    commitSnapshotToHistory();
+    commitHtml();
+  }, [
+    commitHtml,
+    commitSnapshotToHistory,
+    flushPendingTypingSnapshot,
+    readInlinePopupFormatFlags,
+    restoreInlinePopupSelection,
+    syncActiveStylesFromRange,
+  ]);
+
+  const handleInlinePopupAddLink = useCallback(() => {
+    restoreInlinePopupSelection();
+    setInlineFormattingPopup(null);
+    openLinkPopover();
+  }, [restoreInlinePopupSelection]);
+
+  // Keep desktop mini formatting popup inside viewport bounds & close cleanly on outside click / Escape / scroll / collapsed selection
+  useLayoutEffect(() => {
+    if (!inlineFormattingPopup || !inlinePopupRef.current || !inlinePopupRangeRef.current) return;
+    const rect = getSelectionBoundingRect(inlinePopupRangeRef.current);
+    const popupBox = inlinePopupRef.current.getBoundingClientRect();
+    if (!rect || popupBox.width === 0) return;
+
+    const refined = computeInlinePopupPosition(rect, popupBox.width, popupBox.height);
+    if (
+      Math.abs(refined.left - inlineFormattingPopup.left) > 1 ||
+      Math.abs(refined.top - inlineFormattingPopup.top) > 1
+    ) {
+      setInlineFormattingPopup((prev) =>
+        prev ? { ...prev, left: refined.left, top: refined.top } : null,
+      );
+    }
+  }, [inlineFormattingPopup]);
+
+  useEffect(() => {
+    if (!inlineFormattingPopup) return;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (inlinePopupRef.current?.contains(target)) return;
+      if (colorPickerPopoverRef.current?.contains(target)) return;
+      setInlineFormattingPopup(null);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (colorPicker) return;
+        e.preventDefault();
+        setInlineFormattingPopup(null);
+      }
+    };
+
+    const handleViewportChange = () => {
+      setInlineFormattingPopup(null);
+    };
+
+    const handleSelectionChange = () => {
+      const activeEl = document.activeElement;
+      if (
+        activeEl &&
+        (inlinePopupRef.current?.contains(activeEl) || colorPickerPopoverRef.current?.contains(activeEl))
+      ) {
+        return;
+      }
+      const editor = editorRef.current;
+      const selection = window.getSelection();
+      if (!editor || !selection || selection.rangeCount === 0 || selection.isCollapsed) {
+        setInlineFormattingPopup(null);
+        return;
+      }
+      const range = selection.getRangeAt(0);
+      if (!editor.contains(range.commonAncestorContainer) || !selection.toString().trim()) {
+        setInlineFormattingPopup(null);
+        return;
+      }
+      const cloned = range.cloneRange();
+      inlinePopupRangeRef.current = cloned;
+      const flags = readInlinePopupFormatFlags(cloned);
+      setInlineFormattingPopup((prev) => (prev ? { ...prev, ...flags } : null));
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleViewportChange, true);
+    window.addEventListener('resize', handleViewportChange);
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleViewportChange, true);
+      window.removeEventListener('resize', handleViewportChange);
+      document.removeEventListener('selectionchange', handleSelectionChange);
+    };
+  }, [colorPicker, inlineFormattingPopup, readInlinePopupFormatFlags]);
 
   const handleEditorPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     const files = Array.from(e.clipboardData?.files || []);
@@ -4163,7 +5154,7 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       .slice(0, 5);
   }, [allTags, note.tags, tagInput]);
 
-  const toolbarButtons = [
+  const formattingToolbarButtons = [
     { label: 'Kalın (Ctrl+B)', icon: Bold, onClick: () => execCommand('bold') },
     { label: 'İtalik (Ctrl+I)', icon: Italic, onClick: () => execCommand('italic') },
     {
@@ -4216,9 +5207,17 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       active: Boolean(dividerPicker),
       onClick: toggleDividerPicker,
     },
-    { divider: true },
+  ];
+
+  const undoRedoButtons = [
     { label: 'Geri Al (Ctrl+Z)', icon: Undo2, onClick: handleUndo, disabled: !historyMeta.canUndo },
     { label: 'Yinele (Ctrl+Y)', icon: Redo2, onClick: handleRedo, disabled: !historyMeta.canRedo },
+  ];
+
+  const toolbarButtons = [
+    ...formattingToolbarButtons,
+    { divider: true },
+    ...undoRedoButtons,
   ];
 
   return (
@@ -4233,35 +5232,108 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
       />
       {/* Main Distraction-Free Writing Column */}
       <div className="flex-1 min-w-0">
-        {/* Rich-Text Formatting Bar: Bottom-fixed above MobileBottomNav on mobile, sticky-top on desktop */}
+        {/* Rich-Text Formatting Bar: Visible in Mobile Editing Mode above keyboard, and always sticky-top on desktop */}
         <div
           ref={toolbarRef}
-          className="fixed inset-x-0 atlas-mobile-editor-bar z-30 flex flex-col-reverse border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md lg:sticky lg:top-14 lg:inset-x-auto lg:z-20 lg:flex-col lg:border-t-0 lg:border-b lg:bg-[var(--bg-canvas)]/95"
+          onPointerDownCapture={() => {
+            lastToolbarInteractionAtRef.current = Date.now();
+          }}
+          onTouchStartCapture={() => {
+            lastToolbarInteractionAtRef.current = Date.now();
+          }}
+          className={`fixed inset-x-0 atlas-mobile-editor-bar z-[45] ${
+            isMobileEditing ? 'flex' : 'hidden lg:flex'
+          } flex-col-reverse border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md lg:sticky lg:top-14 lg:inset-x-auto lg:z-20 lg:flex-col lg:border-t-0 lg:border-b lg:bg-[var(--bg-canvas)]/95`}
         >
-          <div className="mx-auto w-full max-w-[820px] px-2.5 sm:px-8 pt-1.5 pb-1 lg:pb-0.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-0.5 atlas-h-scroll pb-1 lg:pb-1.5 min-w-0">
-              <button
-                type="button"
-                onClick={onBack}
-                title="Geri dön"
-                aria-label="Geri dön"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </button>
-              {onForward && (
-                <button
-                  type="button"
-                  onClick={onForward}
-                  disabled={!canGoForward}
-                  title="İleri git"
-                  aria-label="İleri git"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-35 disabled:pointer-events-none mr-1 transition-colors"
-                >
-                  <ArrowRight className="h-4 w-4" />
-                </button>
-              )}
+          {/* Mobile Editing Toolbar: Pinned Left Undo/Redo | Independently Scrollable Tools */}
+          <div className="flex lg:hidden w-full items-center gap-1 px-2 py-1.5">
+            <div className="flex items-center gap-0.5 shrink-0 pr-1.5 border-r border-[var(--border-subtle)]">
+              {undoRedoButtons.map((btn) => {
+                const Icon = btn.icon;
+                return (
+                  <button
+                    key={`mobile-${btn.label}`}
+                    type="button"
+                    disabled={btn.disabled}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={btn.onClick}
+                    title={btn.label}
+                    aria-label={btn.label}
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] active:bg-[var(--bg-subtle)] disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                  >
+                    <Icon className="h-4 w-4" />
+                  </button>
+                );
+              })}
+            </div>
 
+            <div className="relative flex-1 min-w-0 overflow-hidden">
+              <div
+                ref={mobileToolScrollRef}
+                onScroll={updateMobileToolbarFade}
+                className="flex items-center gap-0.5 overflow-x-auto atlas-no-scrollbar px-1"
+              >
+                {formattingToolbarButtons.map((btn, idx) => {
+                  if ('divider' in btn) {
+                    return (
+                      <span
+                        key={`m-div-${idx}`}
+                        className="mx-1 h-4 w-px shrink-0 bg-[var(--border-strong)]"
+                        aria-hidden="true"
+                      />
+                    );
+                  }
+                  const isTextColorBtn = 'key' in btn && btn.key === 'text-color';
+                  const Icon = 'icon' in btn ? btn.icon : undefined;
+                  const hasIndicator = 'indicatorColor' in btn;
+                  return (
+                    <button
+                      key={`mobile-${btn.label}`}
+                      ref={'ref' in btn && !isDesktopViewport ? btn.ref : undefined}
+                      type="button"
+                      disabled={btn.disabled}
+                      aria-expanded={'active' in btn ? Boolean(btn.active) : undefined}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={btn.onClick}
+                      title={btn.label}
+                      aria-label={btn.label}
+                      className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-35 disabled:pointer-events-none ${
+                        'active' in btn && btn.active
+                          ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] active:bg-[var(--bg-subtle)]'
+                      }`}
+                    >
+                      {isTextColorBtn ? (
+                        <TextColorIcon
+                          indicatorColor={'activeColor' in btn ? btn.activeColor : null}
+                          className="h-4 w-4"
+                        />
+                      ) : (
+                        Icon && <Icon className="h-4 w-4" />
+                      )}
+                      {hasIndicator && btn.indicatorColor !== 'transparent' && (
+                        <span
+                          aria-hidden="true"
+                          style={{ backgroundColor: btn.indicatorColor }}
+                          className="absolute bottom-1.5 left-2 right-2 h-[2px] rounded-full opacity-90"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-[var(--bg-surface)] to-transparent transition-opacity duration-150 ${
+                  mobileToolbarCanScrollRight ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
+            </div>
+          </div>
+
+          {/* Desktop Formatting Toolbar: Clean single-row layout without nav arrows or saved indicator */}
+          <div className="hidden lg:flex mx-auto w-full max-w-[820px] px-6 xl:px-8 py-1.5 items-center justify-center">
+            <div className="flex items-center gap-0.5 flex-nowrap">
               {toolbarButtons.map((btn, idx) => {
                 if ('divider' in btn) {
                   return (
@@ -4278,7 +5350,7 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
                 return (
                   <button
                     key={btn.label}
-                    ref={'ref' in btn ? btn.ref : undefined}
+                    ref={'ref' in btn && isDesktopViewport ? btn.ref : undefined}
                     type="button"
                     disabled={btn.disabled}
                     aria-expanded={'active' in btn ? Boolean(btn.active) : undefined}
@@ -4286,7 +5358,7 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
                     onClick={btn.onClick}
                     title={btn.label}
                     aria-label={btn.label}
-                    className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-35 disabled:pointer-events-none ${
+                    className={`relative flex h-8 w-8 xl:h-9 xl:w-9 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-35 disabled:pointer-events-none ${
                       'active' in btn && btn.active
                         ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
@@ -4310,17 +5382,6 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
                   </button>
                 );
               })}
-            </div>
-
-            <div className="hidden sm:flex items-center gap-2 shrink-0 text-[12px] text-[var(--text-muted)]">
-              {saveState === 'saving' ? (
-                <span>Kaydediliyor…</span>
-              ) : (
-                <span className="inline-flex items-center gap-1">
-                  <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
-                  <span>Kaydedildi</span>
-                </span>
-              )}
             </div>
           </div>
 
@@ -4694,11 +5755,33 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
             <textarea
               ref={titleTextareaRef}
               rows={1}
+              readOnly={!canEditCanvas}
               value={title}
+              onPointerDown={(e) => {
+                if (!canEditCanvas) {
+                  e.currentTarget.readOnly = false;
+                }
+              }}
+              onClick={(e) => {
+                if (!canEditCanvas) {
+                  e.currentTarget.readOnly = false;
+                  setIsMobileEditing(true);
+                  e.currentTarget.focus();
+                }
+              }}
+              onFocus={(e) => {
+                if (!isDesktopViewport && !isMobileEditingRef.current && !e.currentTarget.readOnly) {
+                  setIsMobileEditing(true);
+                }
+              }}
               onChange={(e) => handleTitleChange(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
+                  if (!canEditCanvas && editorRef.current) {
+                    editorRef.current.contentEditable = 'true';
+                    setIsMobileEditing(true);
+                  }
                   editorRef.current?.focus();
                 }
               }}
@@ -4822,10 +5905,10 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
             </div>
           </div>
 
-          {/* Rich-Text Editable Canvas */}
+          {/* Rich-Text Editable Canvas (Reading mode by default on mobile; tap to edit) */}
           <div
             ref={editorRef}
-            contentEditable
+            contentEditable={canEditCanvas}
             suppressContentEditableWarning
             onBeforeInput={handleEditorBeforeInput}
             onInput={handleEditorInput}
@@ -4841,13 +5924,17 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
             onTouchCancel={handleEditorTouchEnd}
             onContextMenu={handleEditorContextMenu}
             onClick={handleEditorClick}
+            onDoubleClick={handleEditorDoubleClick}
             onKeyDown={handleEditorKeyDown}
             onPaste={handleEditorPaste}
             onDrop={handleEditorDrop}
+            data-reading-mode={!canEditCanvas ? 'true' : undefined}
             data-offline={!isOnline ? 'true' : undefined}
             data-placeholder="Düşüncelerinizi, araştırma notlarınızı veya kontrol listenizi buraya yazmaya başlayın…"
             aria-label="Sayfa içeriği"
-            className="atlas-editor mt-7 min-h-[380px]"
+            className={`atlas-editor mt-7 min-h-[380px] ${
+              !canEditCanvas ? 'cursor-default select-text' : ''
+            }`}
           />
 
           {/* Compact Mobile Inspector & Footer Actions */}
@@ -5570,6 +6657,101 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
           </div>
         )}
 
+      {/* Direct Inline Image Caption Editor Anchored Directly Below the Selected Image */}
+      {selectedImageEl && isCaptionEditing && mediaOverlayRect && mediaOverlayRect.visible && !draggingBlockState && (() => {
+        const editorBoxWidth = Math.max(
+          210,
+          Math.min(mediaOverlayRect.width, window.innerWidth - 24),
+        );
+        const editorLeft = Math.max(
+          12,
+          Math.min(
+            Math.round(mediaOverlayRect.left + mediaOverlayRect.width / 2 - editorBoxWidth / 2),
+            window.innerWidth - editorBoxWidth - 12,
+          ),
+        );
+        const bottomLimit =
+          !isDesktopViewport && toolbarRef.current
+            ? toolbarRef.current.getBoundingClientRect().top - 8
+            : window.innerHeight - 12;
+        const editorTop = Math.max(
+          60,
+          Math.min(mediaOverlayRect.top + mediaOverlayRect.height + 6, Math.round(bottomLimit - 84)),
+        );
+
+        return (
+          <div
+            ref={captionEditorRef}
+            style={{
+              top: `${editorTop}px`,
+              left: `${editorLeft}px`,
+              width: `${editorBoxWidth}px`,
+            }}
+            className="fixed z-40 rounded-xl border border-[var(--accent-primary)]/45 bg-[var(--bg-surface)]/96 backdrop-blur-md px-2.5 py-2 shadow-[var(--shadow-popover)] space-y-1.5"
+          >
+            <textarea
+              ref={captionInputRef}
+              rows={1}
+              maxLength={400}
+              value={captionDraft}
+              onChange={(e) => {
+                setCaptionDraft(e.target.value);
+                e.currentTarget.style.height = 'auto';
+                e.currentTarget.style.height = `${Math.min(120, Math.max(32, e.currentTarget.scrollHeight))}px`;
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  saveCaptionEdit();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setIsCaptionEditing(false);
+                  setCaptionDraft('');
+                }
+              }}
+              placeholder="Görsel alt yazısı ekle…"
+              aria-label="Görsel alt yazısı"
+              className="w-full resize-none overflow-y-auto bg-transparent text-center text-[13px] leading-[1.45] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            />
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)] text-[11px]">
+              {selectedImageCaption ? (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => saveCaptionEdit('')}
+                  className="rounded-md px-2 py-1 font-medium text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] transition-colors"
+                >
+                  Alt yazıyı sil
+                </button>
+              ) : (
+                <span className="text-[10.5px] text-[var(--text-muted)]">Enter ile kaydet</span>
+              )}
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setIsCaptionEditing(false);
+                    setCaptionDraft('');
+                  }}
+                  className="rounded-md px-2 py-1 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] transition-colors"
+                >
+                  Vazgeç
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => saveCaptionEdit()}
+                  className="rounded-md bg-[var(--accent-primary)] px-2.5 py-1 font-medium text-[var(--accent-on-primary)] hover:bg-[var(--accent-hover)] transition-colors"
+                >
+                  Kaydet
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Drag-and-Drop Reorder Insertion Line + Floating Preview Ghost */}
       {draggingBlockState && (
         <>
@@ -5636,9 +6818,9 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
                     ),
                   )}px`,
                   top: `${
-                    mediaOverlayRect.top > (selectedImageSource ? 185 : 135)
-                      ? Math.max(64, mediaOverlayRect.top - (selectedImageSource ? 124 : 92))
-                      : Math.min(window.innerHeight - 120, mediaOverlayRect.top + mediaOverlayRect.height + 12)
+                    mediaOverlayRect.top > (selectedImageSource ? 220 : 170)
+                      ? Math.max(64, mediaOverlayRect.top - (selectedImageSource ? 162 : 128))
+                      : Math.min(window.innerHeight - 150, mediaOverlayRect.top + mediaOverlayRect.height + 12)
                   }px`,
                   width: `${Math.min(380, window.innerWidth - 24)}px`,
                 }
@@ -5775,6 +6957,33 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
             </div>
+          </div>
+
+          {/* Row 2.5: Image Caption Action */}
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-subtle)]">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => openCaptionEditorForImage(selectedImageEl)}
+              className="inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors"
+            >
+              <Captions className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+              <span className="truncate">
+                {selectedImageCaption ? 'Alt yazıyı düzenle' : 'Alt yazı ekle'}
+              </span>
+            </button>
+            {selectedImageCaption && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => saveCaptionEdit('')}
+                title="Alt yazıyı sil"
+                aria-label="Alt yazıyı sil"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] transition-colors"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
           {/* Row 3: Stock Image Source, Contributor & License Attribution */}
@@ -6080,6 +7289,131 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
           >
             <Trash2 className="h-3.5 w-3.5 shrink-0" />
             <span>Sil</span>
+          </button>
+        </div>
+      )}
+
+      {/* Desktop-Only Compact Oval Floating Mini Formatting Popup on Word Double-Click */}
+      {isDesktopViewport && canEditCanvas && inlineFormattingPopup && (
+        <div
+          ref={inlinePopupRef}
+          role="toolbar"
+          aria-label="Hızlı metin biçimlendirme"
+          style={{
+            left: `${inlineFormattingPopup.left}px`,
+            top: `${inlineFormattingPopup.top}px`,
+          }}
+          className="fixed z-50 hidden lg:inline-flex items-center gap-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 backdrop-blur-md px-1.5 py-1 shadow-[var(--shadow-popover)] whitespace-nowrap"
+        >
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyInlinePopupCommand('bold')}
+            aria-pressed={inlineFormattingPopup.bold}
+            title="Kalın (Ctrl+B)"
+            aria-label="Kalın"
+            className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+              inlineFormattingPopup.bold
+                ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Bold className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyInlinePopupCommand('italic')}
+            aria-pressed={inlineFormattingPopup.italic}
+            title="İtalik (Ctrl+I)"
+            aria-label="İtalik"
+            className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+              inlineFormattingPopup.italic
+                ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Italic className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyInlinePopupCommand('strikeThrough')}
+            aria-pressed={inlineFormattingPopup.strikethrough}
+            title="Üstü Çizili"
+            aria-label="Üstü Çizili"
+            className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+              inlineFormattingPopup.strikethrough
+                ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Strikethrough className="h-3.5 w-3.5" />
+          </button>
+
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
+
+          <button
+            ref={inlinePopupTextColorBtnRef}
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => toggleColorPicker('text', inlinePopupTextColorBtnRef.current)}
+            aria-expanded={colorPicker?.mode === 'text'}
+            title="Metin Rengi"
+            aria-label="Metin Rengi"
+            className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+              colorPicker?.mode === 'text' || inlineFormattingPopup.hasTextColor
+                ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <TextColorIcon indicatorColor={activeStyles.color} className="h-3.5 w-3.5" />
+          </button>
+          <button
+            ref={inlinePopupHighlightBtnRef}
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => toggleColorPicker('highlight', inlinePopupHighlightBtnRef.current)}
+            aria-expanded={colorPicker?.mode === 'highlight'}
+            title="Vurgu Rengi"
+            aria-label="Vurgu Rengi"
+            className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+              colorPicker?.mode === 'highlight' || inlineFormattingPopup.hasHighlightColor
+                ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Highlighter className="h-3.5 w-3.5" />
+            {activeStyles.backgroundColor && (
+              <span
+                aria-hidden="true"
+                style={{ backgroundColor: activeStyles.backgroundColor }}
+                className="absolute bottom-1 left-2 right-2 h-[2px] rounded-full opacity-90"
+              />
+            )}
+          </button>
+
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleInlinePopupAddLink}
+            title="Bağlantı Ekle"
+            aria-label="Bağlantı Ekle"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] transition-colors"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={applyInlinePopupClearFormatting}
+            title="Biçimlendirmeyi Temizle"
+            aria-label="Biçimlendirmeyi Temizle"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] transition-colors"
+          >
+            <RemoveFormatting className="h-3.5 w-3.5" />
           </button>
         </div>
       )}

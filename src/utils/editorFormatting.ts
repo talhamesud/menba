@@ -122,7 +122,7 @@ const BLOCK_OR_ROOT_TAGS = new Set([
 ]);
 
 const SPLITTABLE_STYLE_TAGS = new Set(['SPAN', 'MARK', 'FONT']);
-const PRUNABLE_INLINE_TAGS = new Set(['SPAN', 'MARK', 'FONT', 'STRONG', 'B', 'EM', 'I', 'U', 'A']);
+const PRUNABLE_INLINE_TAGS = new Set(['SPAN', 'MARK', 'FONT', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'STRIKE', 'DEL', 'A']);
 
 function isStyleWrapperBoundary(el: HTMLElement, editor: HTMLElement): boolean {
   if (el === editor) return true;

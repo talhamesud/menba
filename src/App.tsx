@@ -9,6 +9,7 @@ import { DashboardView } from './components/DashboardView';
 import { FolderModal } from './components/FolderModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { MobilePageNavBar } from './components/MobilePageNavBar';
 import { MoveNoteModal } from './components/MoveNoteModal';
 import { NotesCollectionView } from './components/NotesCollectionView';
 import { PageEditorView } from './components/PageEditorView';
@@ -17,7 +18,12 @@ import { ReminderModal } from './components/ReminderModal';
 import { RemindersView } from './components/RemindersView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
-import { SyncBootstrapModal, SyncConflictModal } from './components/SyncModals';
+import {
+  AndroidFirefoxHandoffModal,
+  DriveAuthHandoffOverlay,
+  SyncBootstrapModal,
+  SyncConflictModal,
+} from './components/SyncModals';
 import { TagsView } from './components/TagsView';
 import { TopBar } from './components/TopBar';
 import { APP_CONFIG } from './config/appConfig';
@@ -29,11 +35,18 @@ import {
   clearMemoryAccessToken,
   getAuthAvailability,
   getValidMemoryAccessToken,
+  type HandoffSyncCompletion,
+  HANDOFF_QUERY_PARAM,
+  isAndroidFirefoxStandalonePwa,
+  isDriveAuthHandoffTab,
   isValidGoogleWebClientId,
   preloadGisScript,
+  publishHandoffSyncCompleted,
+  readHandoffSyncCompleted,
   signInWithGoogleForDrive,
   signOutFromGoogleDrive,
   subscribeFirebaseAuthUser,
+  subscribeHandoffSyncCompleted,
 } from './services/googleAuthService';
 import {
   clearAllImagesFromStore,
@@ -182,6 +195,13 @@ export default function App() {
   const navHistoryRef = useRef<NavHistoryState>(navHistory);
   navHistoryRef.current = navHistory;
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [mobileEditorEditing, setMobileEditorEditing] = useState(false);
+  const [mobileKeyboardOpen, setMobileKeyboardOpen] = useState(false);
+  const [exitMobileEditingSignal, setExitMobileEditingSignal] = useState(0);
+  const mobileEditorEditingRef = useRef(false);
+  mobileEditorEditingRef.current = mobileEditorEditing;
+  const isHandlingPopstateRef = useRef(false);
+  const suppressNextEditPopstateRef = useRef(false);
 
   // Modals state
   const [searchOpen, setSearchOpen] = useState(false);
@@ -213,6 +233,13 @@ export default function App() {
   const [hasMemoryToken, setHasMemoryToken] = useState(false);
   const [externalSyncSeq, setExternalSyncSeq] = useState(0);
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
+  const [isHandoffTabMode, setIsHandoffTabMode] = useState<boolean>(() => isDriveAuthHandoffTab());
+  const [handoffModalOpen, setHandoffModalOpen] = useState(false);
+  const [handoffChecking, setHandoffChecking] = useState(false);
+  const [handoffAuthenticating, setHandoffAuthenticating] = useState(false);
+  const [handoffCompletedInfo, setHandoffCompletedInfo] = useState<HandoffSyncCompletion | null>(
+    null,
+  );
   const [bootstrapPrompt, setBootstrapPrompt] = useState<{
     open: boolean;
     remoteSummary: {
@@ -238,6 +265,12 @@ export default function App() {
   const syncInFlightRef = useRef(false);
   const lastPrefsHashRef = useRef(computeSyncedPreferencesHash(prefs));
   const isApplyingSyncUpdateRef = useRef(false);
+  const isHandoffTabModeRef = useRef(isHandoffTabMode);
+  isHandoffTabModeRef.current = isHandoffTabMode;
+  const handoffStartedAtRef = useRef<string | null>(null);
+  const lastAppliedHandoffAtRef = useRef<string | null>(
+    readHandoffSyncCompleted()?.completedAt ?? null,
+  );
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -259,6 +292,15 @@ export default function App() {
   useEffect(() => {
     workspaceRepository.saveWorkspace(workspace);
   }, [workspace]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleSaveError = () => {
+      showToast('Değişiklikler kaydedilemedi. Tarayıcı depolama alanı dolu olabilir.');
+    };
+    window.addEventListener('menba:save-error', handleSaveError);
+    return () => window.removeEventListener('menba:save-error', handleSaveError);
+  }, [showToast]);
 
   const workspaceNotesRef = useRef(workspace.notes);
   workspaceNotesRef.current = workspace.notes;
@@ -416,6 +458,30 @@ export default function App() {
     return () => window.cancelAnimationFrame(frameId);
   }, [navTargetKey]);
 
+  // Reset mobile editing/keyboard state whenever leaving editor
+  useEffect(() => {
+    if (activeSection !== 'editor') {
+      setMobileEditorEditing(false);
+      setMobileKeyboardOpen(false);
+      mobileEditorEditingRef.current = false;
+    }
+  }, [activeSection]);
+
+  // Seed initial browser history state at dashboard (index 0) so Back at dashboard can exit/background PWA naturally
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const prevState =
+      window.history.state && typeof window.history.state === 'object'
+        ? (window.history.state as Record<string, unknown>)
+        : {};
+    if (typeof prevState.menbaNavIdx !== 'number') {
+      window.history.replaceState(
+        { ...prevState, menbaNavIdx: navHistoryRef.current.index, menbaEdit: false },
+        '',
+      );
+    }
+  }, []);
+
   // Navigation helpers & handlers
   const applyNavEntry = useCallback((entry: NavHistoryEntry) => {
     if (entry.section === 'editor') {
@@ -431,25 +497,147 @@ export default function App() {
   }, []);
 
   const pushNavHistory = useCallback((entry: NavHistoryEntry) => {
-    setNavHistory((prev) => {
-      const current = prev.entries[prev.index];
-      if (isSameNavEntry(current, entry)) {
-        return prev;
+    const prev = navHistoryRef.current;
+    const current = prev.entries[prev.index];
+    if (isSameNavEntry(current, entry)) {
+      return;
+    }
+    const truncated = prev.entries.slice(0, prev.index + 1);
+    truncated.push(entry);
+    const trimmed =
+      truncated.length > MAX_NAV_HISTORY
+        ? truncated.slice(truncated.length - MAX_NAV_HISTORY)
+        : truncated;
+    const next: NavHistoryState = {
+      entries: trimmed,
+      index: trimmed.length - 1,
+    };
+    navHistoryRef.current = next;
+    setNavHistory(next);
+
+    if (typeof window !== 'undefined' && !isHandlingPopstateRef.current) {
+      const stateObj = window.history.state as { menbaEdit?: boolean } | null;
+      if (stateObj?.menbaEdit) {
+        window.history.replaceState({ menbaNavIdx: next.index, menbaEdit: false }, '');
+      } else {
+        window.history.pushState({ menbaNavIdx: next.index, menbaEdit: false }, '');
       }
-      const truncated = prev.entries.slice(0, prev.index + 1);
-      truncated.push(entry);
-      const trimmed =
-        truncated.length > MAX_NAV_HISTORY
-          ? truncated.slice(truncated.length - MAX_NAV_HISTORY)
-          : truncated;
-      const next = {
-        entries: trimmed,
-        index: trimmed.length - 1,
-      };
-      navHistoryRef.current = next;
-      return next;
-    });
+    }
   }, []);
+
+  const handleMobileEditingChange = useCallback((editing: boolean) => {
+    setMobileEditorEditing(editing);
+    mobileEditorEditingRef.current = editing;
+    if (typeof window === 'undefined' || isHandlingPopstateRef.current) return;
+
+    const stateObj = window.history.state as { menbaEdit?: boolean } | null;
+    if (editing) {
+      if (!stateObj?.menbaEdit) {
+        window.history.pushState(
+          { menbaNavIdx: navHistoryRef.current.index, menbaEdit: true },
+          '',
+        );
+      }
+    } else if (stateObj?.menbaEdit) {
+      suppressNextEditPopstateRef.current = true;
+      window.setTimeout(() => {
+        suppressNextEditPopstateRef.current = false;
+      }, 300);
+      window.history.back();
+    }
+  }, []);
+
+  // Synchronize Android hardware Back button / browser popstate with Menba editing mode & navHistory
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handlePopState = (event: PopStateEvent) => {
+      if (suppressNextEditPopstateRef.current) {
+        suppressNextEditPopstateRef.current = false;
+        return;
+      }
+
+      const state =
+        event.state && typeof event.state === 'object'
+          ? (event.state as { menbaNavIdx?: unknown; menbaEdit?: unknown })
+          : null;
+
+      // 1. In mobile Editing mode, Back button exits editing safely without closing the note
+      if (mobileEditorEditingRef.current && state?.menbaEdit !== true) {
+        isHandlingPopstateRef.current = true;
+        setExitMobileEditingSignal((s) => s + 1);
+        if (
+          typeof state?.menbaNavIdx === 'number' &&
+          state.menbaNavIdx < navHistoryRef.current.index
+        ) {
+          window.history.pushState(
+            { menbaNavIdx: navHistoryRef.current.index, menbaEdit: false },
+            '',
+          );
+        }
+        window.setTimeout(() => {
+          isHandlingPopstateRef.current = false;
+        }, 80);
+        return;
+      }
+
+      const rawIdx = typeof state?.menbaNavIdx === 'number' ? state.menbaNavIdx : null;
+      const { entries, index } = navHistoryRef.current;
+      if (rawIdx === null || rawIdx === index) return;
+
+      isHandlingPopstateRef.current = true;
+      const current = entries[index];
+      const currentNotes = workspaceRef.current.notes;
+      const currentFolders = workspaceRef.current.folders;
+
+      if (rawIdx < index) {
+        let found = false;
+        for (let i = Math.min(rawIdx, index - 1); i >= 0; i--) {
+          const candidate = entries[i];
+          if (
+            !isSameNavEntry(candidate, current) &&
+            isNavEntryValid(candidate, currentNotes, currentFolders)
+          ) {
+            const nextState = { entries, index: i };
+            navHistoryRef.current = nextState;
+            setNavHistory(nextState);
+            applyNavEntry(candidate);
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          const fallback: NavHistoryEntry = { section: 'dashboard' };
+          const nextState: NavHistoryState = { entries: [fallback], index: 0 };
+          navHistoryRef.current = nextState;
+          setNavHistory(nextState);
+          applyNavEntry(fallback);
+          window.history.replaceState({ menbaNavIdx: 0, menbaEdit: false }, '');
+        }
+      } else {
+        for (let i = Math.max(rawIdx, index + 1); i < entries.length; i++) {
+          const candidate = entries[i];
+          if (
+            !isSameNavEntry(candidate, current) &&
+            isNavEntryValid(candidate, currentNotes, currentFolders)
+          ) {
+            const nextState = { entries, index: i };
+            navHistoryRef.current = nextState;
+            setNavHistory(nextState);
+            applyNavEntry(candidate);
+            break;
+          }
+        }
+      }
+
+      window.setTimeout(() => {
+        isHandlingPopstateRef.current = false;
+      }, 0);
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [applyNavEntry]);
 
   const canGoBack = useMemo(() => {
     const current = navHistory.entries[navHistory.index];
@@ -488,10 +676,26 @@ export default function App() {
         !isSameNavEntry(candidate, current) &&
         isNavEntryValid(candidate, workspace.notes, workspace.folders)
       ) {
+        const stateObj =
+          typeof window !== 'undefined'
+            ? (window.history.state as { menbaNavIdx?: number; menbaEdit?: boolean } | null)
+            : null;
+        if (
+          typeof window !== 'undefined' &&
+          stateObj?.menbaNavIdx === index &&
+          !stateObj?.menbaEdit &&
+          i === index - 1
+        ) {
+          window.history.back();
+          return;
+        }
         const nextState = { entries, index: i };
         navHistoryRef.current = nextState;
         setNavHistory(nextState);
         applyNavEntry(candidate);
+        if (typeof window !== 'undefined') {
+          window.history.replaceState({ menbaNavIdx: i, menbaEdit: false }, '');
+        }
         return;
       }
     }
@@ -502,6 +706,9 @@ export default function App() {
     navHistoryRef.current = nextState;
     setNavHistory(nextState);
     applyNavEntry(fallback);
+    if (typeof window !== 'undefined') {
+      window.history.replaceState({ menbaNavIdx: 0, menbaEdit: false }, '');
+    }
   }, [workspace.notes, workspace.folders, applyNavEntry]);
 
   const handleNavigateForward = useCallback(() => {
@@ -513,10 +720,26 @@ export default function App() {
         !isSameNavEntry(candidate, current) &&
         isNavEntryValid(candidate, workspace.notes, workspace.folders)
       ) {
+        const stateObj =
+          typeof window !== 'undefined'
+            ? (window.history.state as { menbaNavIdx?: number; menbaEdit?: boolean } | null)
+            : null;
+        if (
+          typeof window !== 'undefined' &&
+          stateObj?.menbaNavIdx === index &&
+          !stateObj?.menbaEdit &&
+          i === index + 1
+        ) {
+          window.history.forward();
+          return;
+        }
         const nextState = { entries, index: i };
         navHistoryRef.current = nextState;
         setNavHistory(nextState);
         applyNavEntry(candidate);
+        if (typeof window !== 'undefined') {
+          window.history.replaceState({ menbaNavIdx: i, menbaEdit: false }, '');
+        }
         return;
       }
     }
@@ -779,6 +1002,9 @@ export default function App() {
           );
           navHistoryRef.current = pruned;
           setNavHistory(pruned);
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({ menbaNavIdx: pruned.index, menbaEdit: false }, '');
+          }
 
           if (activeNoteId === note.id) {
             setActiveNoteId(null);
@@ -970,6 +1196,9 @@ export default function App() {
           );
           navHistoryRef.current = pruned;
           setNavHistory(pruned);
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({ menbaNavIdx: pruned.index, menbaEdit: false }, '');
+          }
 
           if (activeFolderId && removeSet.has(activeFolderId)) {
             setActiveFolderId(null);
@@ -1396,6 +1625,19 @@ export default function App() {
         setMissingMediaCount(outcome.missingMediaIds.length);
         setBootstrapPrompt({ open: false, remoteSummary: null, localSummary: null });
 
+        if (isHandoffTabModeRef.current) {
+          const completion: HandoffSyncCompletion = {
+            completedAt: outcome.lastSyncAt,
+            status: outcome.conflicts.length > 0 ? 'conflict' : 'synced',
+            uploadedNotesCount: outcome.uploadedNotesCount,
+            downloadedNotesCount: outcome.downloadedNotesCount,
+          };
+          publishHandoffSyncCompleted(completion);
+          if (outcome.conflicts.length === 0) {
+            setHandoffCompletedInfo(completion);
+          }
+        }
+
         if (outcome.conflicts.length > 0) {
           setSyncRunStatus('conflict');
           setConflictModalOpen(true);
@@ -1457,6 +1699,12 @@ export default function App() {
         setHasMemoryToken(false);
         setSyncRunStatus(navigator.onLine ? 'needs_auth' : 'offline');
         if (navigator.onLine && getAuthAvailability(profile.customClientId).gis) {
+          preloadGisScript();
+        }
+      }
+
+      if (isHandoffTabModeRef.current && navigator.onLine) {
+        if (getAuthAvailability(profile?.customClientId).gis) {
           preloadGisScript();
         }
       }
@@ -1571,8 +1819,131 @@ export default function App() {
     };
   }, [syncProfile?.autoSyncEnabled, hasMemoryToken, executeDriveSync]);
 
+  const reloadSharedStateFromDisk = useCallback(
+    async (options?: { manualCheck?: boolean }): Promise<boolean> => {
+      if (options?.manualCheck) setHandoffChecking(true);
+      try {
+        const latestDone = readHandoffSyncCompleted();
+        const [freshProfile, freshBase, freshTombs, freshConflicts] = await Promise.all([
+          loadSyncProfile(),
+          loadSyncBaseSnapshot(),
+          loadLocalTombstones(),
+          loadPendingConflicts(),
+        ]);
+
+        const handoffSince = handoffStartedAtRef.current;
+        const doneAt = latestDone?.completedAt ?? null;
+        const profileSyncAt = freshProfile?.lastSyncAt ?? null;
+
+        const hasNewDoneMarker = Boolean(
+          doneAt &&
+            doneAt !== lastAppliedHandoffAtRef.current &&
+            (!handoffSince || Date.parse(doneAt) >= Date.parse(handoffSince)),
+        );
+        const hasNewProfileSync = Boolean(
+          handoffSince &&
+            profileSyncAt &&
+            Date.parse(profileSyncAt) >= Date.parse(handoffSince),
+        );
+
+        if (!hasNewDoneMarker && !hasNewProfileSync) {
+          if (options?.manualCheck) {
+            showToast('Henüz tamamlanan yeni bir tarayıcı eşitlemesi bulunamadı.');
+          }
+          return false;
+        }
+
+        const freshWorkspace = workspaceRepository.loadWorkspace();
+        const freshPrefs = workspaceRepository.loadPreferences();
+        isApplyingSyncUpdateRef.current = true;
+        try {
+          setWorkspace(freshWorkspace);
+          setPrefs(freshPrefs);
+          lastPrefsHashRef.current = computeSyncedPreferencesHash(freshPrefs);
+          setExternalSyncSeq((s) => s + 1);
+        } finally {
+          window.setTimeout(() => {
+            isApplyingSyncUpdateRef.current = false;
+          }, 0);
+        }
+
+        setSyncProfile(freshProfile);
+        setSyncBaseSnapshot(freshBase);
+        setLocalTombstones(freshTombs);
+        setSyncConflicts(freshConflicts);
+        setMissingMediaCount(0);
+        setSyncError(undefined);
+        setSyncRunStatus(freshConflicts.length > 0 ? 'conflict' : 'synced');
+        if (doneAt) {
+          lastAppliedHandoffAtRef.current = doneAt;
+        }
+        handoffStartedAtRef.current = null;
+        setHandoffModalOpen(false);
+        if (freshConflicts.length > 0) {
+          setConflictModalOpen(true);
+        }
+        showToast('Google Drive eşitlemesi tarayıcı sekmesinde tamamlandı ve güncellendi.');
+        return true;
+      } finally {
+        if (options?.manualCheck) setHandoffChecking(false);
+      }
+    },
+    [showToast],
+  );
+
+  // Sync updates back into Android Firefox PWA when returning from the browser handoff tab
+  useEffect(() => {
+    if (isHandoffTabMode) return;
+    const unsubscribe = subscribeHandoffSyncCompleted(() => {
+      void reloadSharedStateFromDisk();
+    });
+
+    const checkOnReturn = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (handoffModalOpen || isAndroidFirefoxStandalonePwa()) {
+        void reloadSharedStateFromDisk();
+      }
+    };
+
+    document.addEventListener('visibilitychange', checkOnReturn);
+    window.addEventListener('focus', checkOnReturn);
+
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', checkOnReturn);
+      window.removeEventListener('focus', checkOnReturn);
+    };
+  }, [isHandoffTabMode, handoffModalOpen, reloadSharedStateFromDisk]);
+
   const handleConnectGoogleDrive = useCallback(
     async (customClientId?: string) => {
+      if (isAndroidFirefoxStandalonePwa()) {
+        const trimmedCustom = (customClientId || '').trim();
+        if (trimmedCustom && isValidGoogleWebClientId(trimmedCustom)) {
+          if (syncProfileRef.current) {
+            const updated: GoogleSyncProfile = {
+              ...syncProfileRef.current,
+              customClientId: trimmedCustom,
+            };
+            setSyncProfile(updated);
+            await saveSyncProfile(updated);
+          } else {
+            try {
+              localStorage.setItem('menba_custom_google_client_id', trimmedCustom);
+            } catch {
+              // Non-fatal
+            }
+          }
+        }
+        handoffStartedAtRef.current = new Date().toISOString();
+        setSyncError(undefined);
+        setHandoffModalOpen(true);
+        return;
+      }
+
+      if (isHandoffTabModeRef.current) {
+        setHandoffAuthenticating(true);
+      }
       try {
         setSyncError(undefined);
         const session = await signInWithGoogleForDrive({
@@ -1617,6 +1988,10 @@ export default function App() {
           }
         }
         showToast(msg);
+      } finally {
+        if (isHandoffTabModeRef.current) {
+          setHandoffAuthenticating(false);
+        }
       }
     },
     [executeDriveSync, showToast],
@@ -1997,7 +2372,7 @@ export default function App() {
           onNavigateForward={handleNavigateForward}
         />
 
-        <main className={`flex-1 min-w-0 ${activeSection === 'editor' ? 'pb-0' : 'pb-20 lg:pb-0'}`}>
+        <main className={`flex-1 min-w-0 ${activeSection === 'editor' ? 'pb-0' : 'pb-28 lg:pb-0'}`}>
           {activeSection === 'dashboard' && (
             <DashboardView
               notes={workspace.notes}
@@ -2088,9 +2463,9 @@ export default function App() {
               }
               onDeleteReminder={handleRequestDeleteReminder}
               onToggleReminderComplete={handleToggleReminderComplete}
-              onBack={handleNavigateBack}
-              onForward={handleNavigateForward}
-              canGoForward={canGoForward}
+              onMobileEditingChange={handleMobileEditingChange}
+              onMobileKeyboardChange={setMobileKeyboardOpen}
+              exitMobileEditingSignal={exitMobileEditingSignal}
             />
           )}
 
@@ -2158,17 +2533,34 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation */}
-      <MobileBottomNav
-        activeSection={activeSection}
-        onNavigate={handleNavigate}
-        onOpenSearch={() => {
-          setSearchInitialQuery('');
-          setSearchOpen(true);
-        }}
-        onCreateNote={() => handleCreateNote()}
-        onOpenLibrary={() => setMobileDrawerOpen(true)}
-      />
+      {/* Fixed Mobile Page Navigation Bar directly above MobileBottomNav (hidden while editing or keyboard open) */}
+      {!mobileEditorEditing && !mobileKeyboardOpen && (
+        <MobilePageNavBar
+          activeSection={activeSection}
+          pageTitle={topBarTitle}
+          breadcrumbFolders={breadcrumbFolders}
+          canGoBack={canGoBack}
+          canGoForward={canGoForward}
+          onNavigateBack={handleNavigateBack}
+          onNavigateForward={handleNavigateForward}
+          onSelectFolder={handleSelectFolder}
+          onNavigateDashboard={() => handleNavigate('dashboard')}
+        />
+      )}
+
+      {/* Mobile Bottom Navigation (hidden while soft keyboard is open so Android Firefox layout resize never overlaps editor toolbar) */}
+      {!mobileKeyboardOpen && (
+        <MobileBottomNav
+          activeSection={activeSection}
+          onNavigate={handleNavigate}
+          onOpenSearch={() => {
+            setSearchInitialQuery('');
+            setSearchOpen(true);
+          }}
+          onCreateNote={() => handleCreateNote()}
+          onOpenLibrary={() => setMobileDrawerOpen(true)}
+        />
+      )}
 
       {/* Global Modals */}
       <GlobalSearchModal
@@ -2234,6 +2626,48 @@ export default function App() {
         onClose={() => setConflictModalOpen(false)}
       />
 
+      <AndroidFirefoxHandoffModal
+        open={handoffModalOpen}
+        email={syncProfile?.email}
+        pendingChangesCount={syncStatusSummary.pendingChangesCount}
+        isChecking={handoffChecking}
+        onCheckSyncStatus={() => reloadSharedStateFromDisk({ manualCheck: true })}
+        onClose={() => setHandoffModalOpen(false)}
+      />
+
+      {isHandoffTabMode && (
+        <DriveAuthHandoffOverlay
+          syncStatus={syncStatusSummary}
+          isAuthenticating={handoffAuthenticating}
+          completedInfo={handoffCompletedInfo}
+          onAuthenticateAndSync={() =>
+            syncProfileRef.current ? handleReconnectGoogleDrive() : handleConnectGoogleDrive()
+          }
+          onReturnToPwa={() => {
+            try {
+              const clean = new URL(window.location.href);
+              clean.searchParams.delete(HANDOFF_QUERY_PARAM);
+              window.history.replaceState(null, '', clean.toString());
+            } catch {
+              // Ignore
+            }
+            window.close();
+            return Boolean(window.closed);
+          }}
+          onOpenAppInTab={() => {
+            try {
+              const clean = new URL(window.location.href);
+              clean.searchParams.delete(HANDOFF_QUERY_PARAM);
+              window.history.replaceState(null, '', clean.toString());
+            } catch {
+              // Ignore
+            }
+            setHandoffCompletedInfo(null);
+            setIsHandoffTabMode(false);
+          }}
+        />
+      )}
+
       <ConfirmDialog
         open={Boolean(confirmState)}
         title={confirmState?.title ?? ''}
@@ -2249,17 +2683,13 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed right-4 sm:right-6 z-50 max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-medium text-[var(--text-primary)] shadow-[var(--shadow-popover)] lg:bottom-6 ${
-            activeSection === 'editor'
-              ? 'bottom-[calc(114px+env(safe-area-inset-bottom))]'
-              : 'bottom-[calc(68px+env(safe-area-inset-bottom))]'
-          }`}
+          className="fixed right-4 sm:right-6 z-[80] max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-medium text-[var(--text-primary)] shadow-[var(--shadow-popover)] bottom-[calc(116px+env(safe-area-inset-bottom))] lg:bottom-6"
         >
           {toastMessage}
         </div>
       )}
 
-      <OfflineIndicator hasEditorToolbar={activeSection === 'editor'} />
+      <OfflineIndicator hasEditorToolbar={activeSection === 'editor' && mobileEditorEditing} />
     </div>
   );
 }

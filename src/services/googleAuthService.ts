@@ -11,6 +11,16 @@ import {
 import type { SyncAuthProviderKind } from '../types/models';
 
 export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+export const HANDOFF_QUERY_PARAM = 'drive_auth_handoff';
+export const HANDOFF_DONE_STORAGE_KEY = 'menba_drive_handoff_done';
+const HANDOFF_CHANNEL_NAME = 'menba_drive_handoff_channel';
+
+export interface HandoffSyncCompletion {
+  completedAt: string;
+  status: 'synced' | 'conflict';
+  uploadedNotesCount?: number;
+  downloadedNotesCount?: number;
+}
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -117,6 +127,165 @@ export function getAuthAvailability(customClientId?: string): {
     firebase: Boolean(fbCfg),
     gis: Boolean(resolvedGisClientId),
     resolvedGisClientId,
+  };
+}
+
+export function isAndroidFirefoxStandalonePwa(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isAndroid = /Android/i.test(ua);
+  const isFirefox = /Firefox|FxiOS/i.test(ua) && !/Seamonkey/i.test(ua);
+  if (!isAndroid || !isFirefox) return false;
+
+  const isStandaloneDisplay =
+    window.matchMedia?.('(display-mode: standalone)').matches === true ||
+    window.matchMedia?.('(display-mode: fullscreen)').matches === true ||
+    window.matchMedia?.('(display-mode: minimal-ui)').matches === true ||
+    Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+
+  return isStandaloneDisplay;
+}
+
+export function isDriveAuthHandoffTab(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isAndroidFirefoxStandalonePwa()) return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return params.get(HANDOFF_QUERY_PARAM) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function buildDriveAuthHandoffUrls(): {
+  webUrl: string;
+  firefoxIntentUrl: string;
+  genericIntentUrl: string;
+} {
+  if (typeof window === 'undefined') {
+    return { webUrl: '', firefoxIntentUrl: '', genericIntentUrl: '' };
+  }
+  const url = new URL(window.location.href);
+  url.search = `?${HANDOFF_QUERY_PARAM}=1`;
+  url.hash = '';
+
+  const webUrl = url.toString();
+  const scheme = url.protocol.replace(/:$/, '') || 'https';
+  const authorityAndPath = `${url.host}${url.pathname}${url.search}`;
+
+  // Omit S.browser_fallback_url intentionally to avoid Firefox Android's fallback-redirect bug.
+  const firefoxIntentUrl = `intent://${authorityAndPath}#Intent;scheme=${scheme};action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;package=org.mozilla.firefox;end`;
+  const genericIntentUrl = `intent://${authorityAndPath}#Intent;scheme=${scheme};action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;end`;
+
+  return { webUrl, firefoxIntentUrl, genericIntentUrl };
+}
+
+export function publishHandoffSyncCompleted(payload: HandoffSyncCompletion): void {
+  if (typeof window === 'undefined') return;
+  const safePayload: HandoffSyncCompletion = {
+    completedAt: payload.completedAt,
+    status: payload.status,
+    ...(typeof payload.uploadedNotesCount === 'number'
+      ? { uploadedNotesCount: payload.uploadedNotesCount }
+      : {}),
+    ...(typeof payload.downloadedNotesCount === 'number'
+      ? { downloadedNotesCount: payload.downloadedNotesCount }
+      : {}),
+  };
+
+  try {
+    localStorage.setItem(HANDOFF_DONE_STORAGE_KEY, JSON.stringify(safePayload));
+  } catch {
+    // Non-fatal
+  }
+
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(HANDOFF_CHANNEL_NAME);
+      ch.postMessage({ type: 'handoff_sync_completed', ...safePayload });
+      ch.close();
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function readHandoffSyncCompleted(): HandoffSyncCompletion | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(HANDOFF_DONE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<HandoffSyncCompletion>;
+    if (
+      parsed &&
+      typeof parsed.completedAt === 'string' &&
+      (parsed.status === 'synced' || parsed.status === 'conflict')
+    ) {
+      return {
+        completedAt: parsed.completedAt,
+        status: parsed.status,
+        ...(typeof parsed.uploadedNotesCount === 'number'
+          ? { uploadedNotesCount: parsed.uploadedNotesCount }
+          : {}),
+        ...(typeof parsed.downloadedNotesCount === 'number'
+          ? { downloadedNotesCount: parsed.downloadedNotesCount }
+          : {}),
+      };
+    }
+  } catch {
+    // Ignore malformed value
+  }
+  return null;
+}
+
+export function subscribeHandoffSyncCompleted(
+  onCompleted: (payload: HandoffSyncCompletion) => void,
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key !== HANDOFF_DONE_STORAGE_KEY || !e.newValue) return;
+    const latest = readHandoffSyncCompleted();
+    if (latest) onCompleted(latest);
+  };
+
+  window.addEventListener('storage', handleStorage);
+
+  let channel: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel(HANDOFF_CHANNEL_NAME);
+      channel.onmessage = (event: MessageEvent) => {
+        const data = event.data as Partial<HandoffSyncCompletion> & { type?: string };
+        if (
+          data?.type === 'handoff_sync_completed' &&
+          typeof data.completedAt === 'string' &&
+          (data.status === 'synced' || data.status === 'conflict')
+        ) {
+          onCompleted({
+            completedAt: data.completedAt,
+            status: data.status,
+            ...(typeof data.uploadedNotesCount === 'number'
+              ? { uploadedNotesCount: data.uploadedNotesCount }
+              : {}),
+            ...(typeof data.downloadedNotesCount === 'number'
+              ? { downloadedNotesCount: data.downloadedNotesCount }
+              : {}),
+          });
+        }
+      };
+    }
+  } catch {
+    channel = null;
+  }
+
+  return () => {
+    window.removeEventListener('storage', handleStorage);
+    try {
+      channel?.close();
+    } catch {
+      // Ignore
+    }
   };
 }
 
@@ -293,6 +462,12 @@ export async function signInWithGoogleForDrive(options?: {
   customClientId?: string;
   preferredEmail?: string;
 }): Promise<AuthSessionResult> {
+  if (isAndroidFirefoxStandalonePwa()) {
+    throw new Error(
+      'Android Firefox PWA penceresinde Google açılır penceresi desteklenmiyor. Lütfen yetkilendirmeyi normal Firefox tarayıcı sekmesinde tamamlayın.',
+    );
+  }
+
   const customId = (options?.customClientId || '').trim();
   const envGisId = getEnvGisClientId();
   const fbCfg = getFirebaseConfig();

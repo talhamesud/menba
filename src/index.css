@@ -285,6 +285,28 @@
   border: 1px dashed var(--border-strong);
 }
 
+.atlas-editor figure.atlas-image-block figcaption.atlas-image-caption {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin-top: 0.45rem;
+  padding-inline: 0.25rem;
+  text-align: center;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  font-weight: 400;
+  color: var(--text-secondary);
+  color: color-mix(in srgb, var(--text-secondary) 82%, var(--text-muted));
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.atlas-editor figure.atlas-image-block[data-caption-editing="true"] figcaption.atlas-image-caption {
+  visibility: hidden;
+}
+
 /* Embedded YouTube video blocks */
 .atlas-editor figure.atlas-video-block {
   display: block;

@@ -1,18 +1,29 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  Check,
+  CheckCircle2,
   Cloud,
+  Copy,
   CopyPlus,
   Download,
+  ExternalLink,
   Laptop,
+  RefreshCw,
   Smartphone,
   Upload,
   X,
 } from 'lucide-react';
+import {
+  buildDriveAuthHandoffUrls,
+  type HandoffSyncCompletion,
+} from '../services/googleAuthService';
 import type {
   ConflictResolutionChoice,
   SyncBootstrapChoice,
   SyncConflict,
+  SyncStatusSummary,
 } from '../types/models';
 import { formatTurkishDateTime } from '../utils/formatters';
 
@@ -338,6 +349,343 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
             </button>
           </div>
         </div>
+      </div>
+    </div>
+  );
+};
+
+interface AndroidFirefoxHandoffModalProps {
+  open: boolean;
+  email?: string;
+  pendingChangesCount: number;
+  isChecking: boolean;
+  onCheckSyncStatus: () => Promise<unknown> | void;
+  onClose: () => void;
+}
+
+export const AndroidFirefoxHandoffModal: React.FC<AndroidFirefoxHandoffModalProps> = ({
+  open,
+  email,
+  pendingChangesCount,
+  isChecking,
+  onCheckSyncStatus,
+  onClose,
+}) => {
+  const [copied, setCopied] = useState(false);
+
+  const urls = useMemo(() => {
+    if (!open) return { webUrl: '', firefoxIntentUrl: '', genericIntentUrl: '' };
+    return buildDriveAuthHandoffUrls();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) setCopied(false);
+  }, [open]);
+
+  if (!open) return null;
+
+  const handleCopyUrl = async () => {
+    if (!urls.webUrl) return;
+    try {
+      await navigator.clipboard.writeText(urls.webUrl);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2200);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="android-firefox-handoff-title"
+    >
+      <div className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 sm:p-6 shadow-[var(--shadow-popover)] space-y-4 max-h-[90dvh] overflow-y-auto">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+              <ExternalLink className="h-5 w-5" />
+            </div>
+            <div>
+              <h3
+                id="android-firefox-handoff-title"
+                className="font-display text-lg font-semibold text-[var(--text-primary)]"
+              >
+                Tarayıcıda Google Yetkilendirmesi
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                Android Firefox uygulama (PWA) penceresi Google açılır oturum ekranını boş
+                bıraktığı için yetkilendirme <strong>normal Firefox sekmesinde</strong> açılır.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Kapat"
+            className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 space-y-1.5 text-xs text-[var(--text-secondary)]">
+          {email && (
+            <p className="font-medium text-[var(--text-primary)] truncate">Hesap: {email}</p>
+          )}
+          <p>
+            1. Aşağıdan <strong>Normal Firefox Sekmesinde Aç</strong> düğmesine dokunun.
+          </p>
+          <p>2. Açılan sekmede Google oturumunuzu onaylayın ve eşitlemenin bitmesini bekleyin.</p>
+          <p>
+            3. Bu Menba uygulamasına geri döndüğünüzde{' '}
+            {pendingChangesCount > 0
+              ? `${pendingChangesCount} bekleyen değişiklik dahil tüm verileriniz`
+              : 'notlarınız'}{' '}
+            otomatik yenilenir.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <a
+            href={urls.firefoxIntentUrl}
+            rel="noopener noreferrer"
+            className="w-full inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-medium text-[var(--accent-on-primary)] hover:bg-[var(--accent-hover)] transition-colors"
+          >
+            <ExternalLink className="h-4 w-4 shrink-0" />
+            <span>Normal Firefox Sekmesinde Aç</span>
+          </a>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <a
+              href={urls.genericIntentUrl}
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors text-center"
+            >
+              <span>Firefox Beta / Diğer ile Aç</span>
+            </a>
+
+            <button
+              type="button"
+              onClick={() => void handleCopyUrl()}
+              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors"
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                  <span>Bağlantı Kopyalandı</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Bağlantıyı Kopyala</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+          Güvenlik gereği hiçbir erişim anahtarı (token) URL’ye, localStorage’a veya IndexedDB’ye
+          yazılmaz.
+        </p>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+          <button
+            type="button"
+            disabled={isChecking}
+            onClick={() => void onCheckSyncStatus()}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isChecking ? 'animate-spin' : ''}`} />
+            <span>{isChecking ? 'Kontrol ediliyor…' : 'Eşitlemeyi Kontrol Et'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-[36px] items-center rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+          >
+            Vazgeç
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface DriveAuthHandoffOverlayProps {
+  syncStatus: SyncStatusSummary;
+  isAuthenticating: boolean;
+  completedInfo: HandoffSyncCompletion | null;
+  onAuthenticateAndSync: () => Promise<void> | void;
+  onReturnToPwa: () => boolean;
+  onOpenAppInTab: () => void;
+}
+
+export const DriveAuthHandoffOverlay: React.FC<DriveAuthHandoffOverlayProps> = ({
+  syncStatus,
+  isAuthenticating,
+  completedInfo,
+  onAuthenticateAndSync,
+  onReturnToPwa,
+  onOpenAppInTab,
+}) => {
+  const [closeBlockedHint, setCloseBlockedHint] = useState(false);
+  const isBusy = isAuthenticating || syncStatus.runStatus === 'syncing';
+  const isFirstConnect = syncStatus.connectionState === 'disconnected';
+
+  const handleReturnClick = () => {
+    const closed = onReturnToPwa();
+    if (!closed) {
+      setCloseBlockedHint(true);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[55] flex items-center justify-center bg-[var(--bg-canvas)] p-4 overflow-y-auto">
+      <div className="w-full max-w-md rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 shadow-[var(--shadow-popover)] space-y-5">
+        {completedInfo ? (
+          <>
+            <div className="flex items-start gap-3.5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                <CheckCircle2 className="h-6 w-6" />
+              </div>
+              <div>
+                <h1 className="font-display text-lg font-semibold text-[var(--text-primary)]">
+                  Google Drive Eşitlemesi Tamamlandı
+                </h1>
+                <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  Değişiklikler Google Drive ile eşitlendi ve cihazınızdaki Menba uygulamasıyla
+                  paylaşılan yerel depolamaya kaydedildi.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs text-[var(--text-secondary)] space-y-1">
+              {syncStatus.email && (
+                <p className="font-medium text-[var(--text-primary)] truncate">
+                  Hesap: {syncStatus.email}
+                </p>
+              )}
+              <p className="tabular-nums">
+                Gönderilen: {completedInfo.uploadedNotesCount ?? 0} not · İndirilen:{' '}
+                {completedInfo.downloadedNotesCount ?? 0} not
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={handleReturnClick}
+                className="w-full inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-medium text-[var(--accent-on-primary)] hover:bg-[var(--accent-hover)] transition-colors"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span>Menba Uygulamasına (PWA) Dön</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenAppInTab}
+                className="w-full inline-flex min-h-[38px] items-center justify-center rounded-lg border border-[var(--border-subtle)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] transition-colors"
+              >
+                Menba’yı Bu Sekmede Kullan
+              </button>
+            </div>
+
+            {closeBlockedHint && (
+              <p
+                role="status"
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--text-secondary)]"
+              >
+                Tarayıcı güvenliği nedeniyle sekme otomatik kapatılamadı. Bu sekmeyi kapatıp ana
+                ekrandaki <strong>Menba</strong> simgesine dokunduğunuzda eşitlenen notlarınız
+                hazır olacaktır.
+              </p>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="flex items-start gap-3.5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                <Cloud className="h-6 w-6" />
+              </div>
+              <div>
+                <h1 className="font-display text-lg font-semibold text-[var(--text-primary)]">
+                  Menba · Google Drive Yetkilendirmesi
+                </h1>
+                <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  Normal tarayıcı sekmesinde Google hesabınızı onaylayarak bulut eşitlemesini güvenle
+                  tamamlayın.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 space-y-1 text-xs text-[var(--text-secondary)]">
+              <p className="font-medium text-[var(--text-primary)] truncate">
+                {syncStatus.email ? `Bağlı Hesap: ${syncStatus.email}` : 'İlk Google Drive Bağlantısı'}
+              </p>
+              {syncStatus.pendingChangesCount > 0 && (
+                <p className="text-[var(--accent-text)] font-medium">
+                  {syncStatus.pendingChangesCount} bekleyen yerel değişiklik eşitlenecek
+                </p>
+              )}
+              {syncStatus.lastSyncAt && (
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Son eşitleme: {formatTurkishDateTime(syncStatus.lastSyncAt)}
+                </p>
+              )}
+            </div>
+
+            {!syncStatus.isOnline && (
+              <div
+                role="alert"
+                className="rounded-xl bg-[var(--status-danger-soft)] px-3.5 py-2.5 text-xs text-[var(--status-danger)]"
+              >
+                İnternet bağlantısı bulunamadı. Çevrimiçi olduğunuzda tekrar deneyin.
+              </div>
+            )}
+
+            {syncStatus.lastError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl bg-[var(--status-danger-soft)] px-3.5 py-2.5 text-xs text-[var(--status-danger)]"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{syncStatus.lastError}</span>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={isBusy || !syncStatus.isOnline}
+                onClick={() => void onAuthenticateAndSync()}
+                className="w-full inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-medium text-[var(--accent-on-primary)] hover:bg-[var(--accent-hover)] transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${isBusy ? 'animate-spin' : ''}`} />
+                <span>
+                  {isBusy
+                    ? 'Yetkilendiriliyor ve Eşitleniyor…'
+                    : isFirstConnect
+                      ? 'Google ile Bağlan ve Eşitle'
+                      : 'Google Oturumunu Yenile'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={onOpenAppInTab}
+                className="w-full inline-flex min-h-[38px] items-center justify-center rounded-lg border border-[var(--border-subtle)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] transition-colors disabled:opacity-50"
+              >
+                Menba’yı Bu Sekmede Aç
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

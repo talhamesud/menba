@@ -177,6 +177,7 @@ const SUMMARY_BLOCK_TAGS = new Set([
   'PRE',
   'TR',
   'HR',
+  'FIGCAPTION',
 ]);
 
 const SUMMARY_IGNORED_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'IFRAME', 'OBJECT', 'SVG']);
@@ -319,6 +320,9 @@ export function sanitizeRichHtml(dirtyHtml: string): string {
     'EM',
     'I',
     'U',
+    'S',
+    'STRIKE',
+    'DEL',
     'MARK',
     'H1',
     'H2',
@@ -332,6 +336,7 @@ export function sanitizeRichHtml(dirtyHtml: string): string {
     'SPAN',
     'INPUT',
     'FIGURE',
+    'FIGCAPTION',
     'IMG',
     'IFRAME',
     'HR',
@@ -343,6 +348,7 @@ export function sanitizeRichHtml(dirtyHtml: string): string {
     'atlas-check-text',
     'atlas-note-link',
     'atlas-image-block',
+    'atlas-image-caption',
     'atlas-video-block',
     'atlas-video-frame',
     'atlas-divider-block',
@@ -473,6 +479,39 @@ export function sanitizeRichHtml(dirtyHtml: string): string {
           applyYouTubeIframeAttributes(iframe, resolvedVideoId);
           frame.appendChild(iframe);
           el.appendChild(frame);
+          continue;
+        }
+
+        if (el.tagName === 'FIGCAPTION') {
+          const parentFigure = el.parentElement;
+          const insideImageFigure =
+            parentFigure?.tagName === 'FIGURE' &&
+            parentFigure.classList.contains('atlas-image-block');
+          const cleanCaption = (el.textContent || '')
+            .replace(/[\r\n\u200B]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 400);
+
+          if (!insideImageFigure) {
+            if (cleanCaption) {
+              el.replaceWith(document.createTextNode(cleanCaption));
+            } else {
+              el.remove();
+            }
+            continue;
+          }
+
+          if (!cleanCaption) {
+            el.remove();
+            continue;
+          }
+
+          for (const attr of Array.from(el.attributes)) {
+            el.removeAttribute(attr.name);
+          }
+          el.setAttribute('class', 'atlas-image-caption');
+          el.textContent = cleanCaption;
           continue;
         }
 

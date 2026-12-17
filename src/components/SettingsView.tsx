@@ -21,7 +21,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { APP_CONFIG } from '../config/appConfig';
-import { isValidGoogleWebClientId } from '../services/googleAuthService';
+import {
+  isAndroidFirefoxStandalonePwa,
+  isValidGoogleWebClientId,
+} from '../services/googleAuthService';
 import type { SyncStatusSummary, ThemeMode, ViewMode } from '../types/models';
 import { formatTurkishDateTime } from '../utils/formatters';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -126,6 +129,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     e.target.value = '';
   };
 
+  const isFirefoxAndroidPwa = isAndroidFirefoxStandalonePwa();
   const isSyncBusy = syncStatus.runStatus === 'syncing';
   const trimmedClientId = clientIdDraft.trim();
   const isCustomClientIdValid = !trimmedClientId || isValidGoogleWebClientId(trimmedClientId);
@@ -303,16 +307,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             {syncStatus.connectionState === 'reauth_needed' && (
-              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                Güvenlik gereği erişim anahtarları tarayıcı belleğinde yalnızca geçici olarak
-                tutulur ve uygulama açıldığında otomatik izin penceresi açılmaz. Bulut eşitlemesini
-                sürdürmek için{' '}
-                <strong className="font-medium text-[var(--text-primary)]">
-                  Google Oturumunu Yenile
-                </strong>{' '}
-                düğmesine dokunun. Yerel verileriniz bu sürede cihazınızda güvende kalır ve
-                çevrimdışı kullanılmaya devam eder.
-              </p>
+              <div className="space-y-2">
+                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                  Güvenlik gereği erişim anahtarları tarayıcı belleğinde yalnızca geçici olarak
+                  tutulur ve uygulama açıldığında otomatik izin penceresi açılmaz. Bulut
+                  eşitlemesini sürdürmek için{' '}
+                  <strong className="font-medium text-[var(--text-primary)]">
+                    Google Oturumunu Yenile
+                  </strong>{' '}
+                  düğmesine dokunun. Yerel verileriniz bu sürede cihazınızda güvende kalır ve
+                  çevrimdışı kullanılmaya devam eder.
+                </p>
+                {isFirefoxAndroidPwa && (
+                  <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    Android Firefox uygulama (PWA) modunda boş pencere hatasını önlemek için
+                    yetkilendirme normal Firefox tarayıcı sekmesinde açılır; eşitleme tamamlanınca
+                    verileriniz uygulamaya otomatik aktarılır.
+                  </p>
+                )}
+              </div>
             )}
 
             {syncStatus.conflictsCount > 0 && (

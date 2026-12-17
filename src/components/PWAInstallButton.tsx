@@ -139,8 +139,8 @@ export const OfflineIndicator: React.FC<{ hasEditorToolbar?: boolean }> = ({
       aria-live="polite"
       className={`fixed left-4 z-50 max-w-[calc(100vw-2rem)] flex items-center gap-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] shadow-[var(--shadow-popover)] lg:bottom-5 ${
         hasEditorToolbar
-          ? 'bottom-[calc(114px+env(safe-area-inset-bottom))]'
-          : 'bottom-[calc(68px+env(safe-area-inset-bottom))]'
+          ? 'bottom-[calc(116px+env(safe-area-inset-bottom))]'
+          : 'bottom-[calc(112px+env(safe-area-inset-bottom))]'
       }`}
     >
       <WifiOff className="w-3.5 h-3.5 text-[var(--status-warning)] shrink-0" />

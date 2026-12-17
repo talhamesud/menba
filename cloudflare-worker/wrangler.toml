@@ -1,0 +1,13 @@
+name = "menba-pixabay-proxy"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Varsayılan olarak https://talhamesud.github.io ve localhost adreslerine izin verilir.
+# Özel bir alan adı kullanırsanız virgülle ayırarak ekleyebilirsiniz:
+# ALLOWED_ORIGINS = "https://talhamesud.github.io,https://notlarim.example.com"
+ALLOWED_ORIGINS = "https://talhamesud.github.io"
+
+# ÖNEMLİ: PIXABAY_API_KEY değerini ASLA bu dosyaya yazmayın.
+# Cloudflare Dashboard -> Workers & Pages -> Worker -> Settings -> Variables and Secrets
+# bölümünden "Secret" türünde PIXABAY_API_KEY olarak ekleyin (veya `wrangler secret put PIXABAY_API_KEY`).

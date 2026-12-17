@@ -115,6 +115,9 @@ export interface StockImageItem {
   sourceUrl?: string;
   licenseName?: string;
   licenseUrl?: string;
+  licenseStatus?: 'verified' | 'missing';
+  licenseCategory?: 'cc-by' | 'cc-by-sa' | 'public-domain' | 'pixabay' | 'other' | 'missing';
+  attributionText?: string;
   fileName?: string;
   description?: string;
 }
@@ -122,6 +125,8 @@ export interface StockImageItem {
 export interface StockProviderStatus {
   pixabay: boolean;
   wikimedia: boolean;
+  pixabayWorkerConfigured?: boolean;
+  pixabayReason?: 'ok' | 'worker_unconfigured' | 'missing_secret' | 'worker_unreachable';
 }
 
 export interface StockSearchResponse {

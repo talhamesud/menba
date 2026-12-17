@@ -269,6 +269,9 @@ export class LocalStorageWorkspaceRepository implements IWorkspaceRepository {
       localStorage.setItem(APP_CONFIG.storageKeys.workspace, JSON.stringify(data));
     } catch (error) {
       console.error('Menba çalışma alanı kaydedilemedi:', error);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('menba:save-error'));
+      }
     }
   }
 
