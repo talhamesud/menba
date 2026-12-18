@@ -1,4 +1,11 @@
 import { APP_CONFIG } from '../config/appConfig';
+import {
+  isValidMobileNavItemId,
+  normalizeDashboardRecentCount,
+  normalizeMobileNavIconOnly,
+  normalizeMobileNavItems,
+  normalizeMobileViewMode,
+} from '../config/preferencesDefaults';
 import type {
   ConflictResolutionChoice,
   DriveSyncIndex,
@@ -728,6 +735,19 @@ function applyRemoteSyncedPreferences(
     ...current,
     ...(remote.theme ? { theme: remote.theme } : {}),
     ...(remote.viewMode ? { viewMode: remote.viewMode } : {}),
+    ...(remote.mobileViewMode
+      ? { mobileViewMode: normalizeMobileViewMode(remote.mobileViewMode) }
+      : {}),
+    ...(typeof remote.dashboardRecentCount === 'number'
+      ? { dashboardRecentCount: normalizeDashboardRecentCount(remote.dashboardRecentCount) }
+      : {}),
+    ...(Array.isArray(remote.mobileNavItems) &&
+    remote.mobileNavItems.some(isValidMobileNavItemId)
+      ? { mobileNavItems: normalizeMobileNavItems(remote.mobileNavItems) }
+      : {}),
+    ...(typeof remote.mobileNavIconOnly === 'boolean'
+      ? { mobileNavIconOnly: normalizeMobileNavIconOnly(remote.mobileNavIconOnly) }
+      : {}),
     ...(typeof remote.showNoteCardCovers === 'boolean'
       ? { showNoteCardCovers: remote.showNoteCardCovers }
       : {}),

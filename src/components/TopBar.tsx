@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ChevronRight,
+  Menu,
   Moon,
   PanelLeftOpen,
   PanelRight,
@@ -44,6 +45,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   showInspectorToggle,
   theme,
   onExpandSidebar,
+  onOpenMobileMenu,
   onOpenSearch,
   onCreateNote,
   onToggleInspector,
@@ -57,17 +59,28 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   return (
     <header className="sticky top-0 z-30 h-[54px] lg:h-14 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/92 backdrop-blur-md px-3 sm:px-6 flex items-center justify-between gap-3">
-      {/* Mobile Simplified Left: Menba Logo & Name */}
-      <div className="flex lg:hidden items-center min-w-0">
+      {/* Mobile Left: Menu Icon opening general navigation drawer */}
+      <div className="flex lg:hidden items-center shrink-0">
         <button
           type="button"
-          onClick={onNavigateDashboard}
-          aria-label="Ana sayfaya git"
-          className="inline-flex items-center min-h-[44px] pr-2 -ml-0.5 rounded-lg hover:opacity-90 transition-opacity"
+          onClick={onOpenMobileMenu}
+          aria-label="Menüyü aç"
+          title="Menüyü aç"
+          className="flex min-h-[44px] min-w-[44px] -ml-1.5 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] transition-colors"
         >
-          <BrandLogo compact />
+          <Menu className="h-[20px] w-[20px]" />
         </button>
       </div>
+
+      {/* Mobile Center: Menba Logo & Name anchored at true horizontal center */}
+      <button
+        type="button"
+        onClick={onNavigateDashboard}
+        aria-label="Ana sayfaya git"
+        className="lg:hidden absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] px-2 rounded-lg hover:opacity-90 transition-opacity"
+      >
+        <BrandLogo compact />
+      </button>
 
       {/* Desktop Left: Collapse + Back/Forward Arrows + Breadcrumb or Title */}
       <div className="hidden lg:flex items-center gap-2 min-w-0 flex-1">

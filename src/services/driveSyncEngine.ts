@@ -1,4 +1,11 @@
 import { APP_CONFIG } from '../config/appConfig';
+import {
+  isValidMobileNavItemId,
+  normalizeDashboardRecentCount,
+  normalizeMobileNavIconOnly,
+  normalizeMobileNavItems,
+  normalizeMobileViewMode,
+} from '../config/preferencesDefaults';
 import type {
   DriveNotePayload,
   DriveSyncIndex,
@@ -671,6 +678,19 @@ async function executeBootstrapCloudAdopt(params: {
     ...localPrefs,
     ...(remotePrefs?.theme ? { theme: remotePrefs.theme } : {}),
     ...(remotePrefs?.viewMode ? { viewMode: remotePrefs.viewMode } : {}),
+    ...(remotePrefs?.mobileViewMode
+      ? { mobileViewMode: normalizeMobileViewMode(remotePrefs.mobileViewMode) }
+      : {}),
+    ...(typeof remotePrefs?.dashboardRecentCount === 'number'
+      ? { dashboardRecentCount: normalizeDashboardRecentCount(remotePrefs.dashboardRecentCount) }
+      : {}),
+    ...(Array.isArray(remotePrefs?.mobileNavItems) &&
+    remotePrefs.mobileNavItems.some(isValidMobileNavItemId)
+      ? { mobileNavItems: normalizeMobileNavItems(remotePrefs.mobileNavItems) }
+      : {}),
+    ...(typeof remotePrefs?.mobileNavIconOnly === 'boolean'
+      ? { mobileNavIconOnly: normalizeMobileNavIconOnly(remotePrefs.mobileNavIconOnly) }
+      : {}),
     ...(typeof remotePrefs?.showNoteCardCovers === 'boolean'
       ? { showNoteCardCovers: remotePrefs.showNoteCardCovers }
       : {}),

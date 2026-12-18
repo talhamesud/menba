@@ -1,5 +1,16 @@
 import { APP_CONFIG } from '../config/appConfig';
 import { normalizeFolderColor } from '../config/folderColors';
+import {
+  DEFAULT_DASHBOARD_RECENT_COUNT,
+  DEFAULT_MOBILE_NAV_ICON_ONLY,
+  DEFAULT_MOBILE_NAV_ITEMS,
+  DEFAULT_MOBILE_VIEW_MODE,
+  isValidMobileNavItemId,
+  normalizeDashboardRecentCount,
+  normalizeMobileNavIconOnly,
+  normalizeMobileNavItems,
+  normalizeMobileViewMode,
+} from '../config/preferencesDefaults';
 import { createSeedWorkspaceData } from '../data/seedData';
 import type {
   CoverAspectRatio,
@@ -19,6 +30,10 @@ import { sanitizeImageAttribution } from './imageStore';
 const DEFAULT_PREFERENCES: WorkspacePreferences = {
   theme: 'light',
   viewMode: 'cards',
+  mobileViewMode: DEFAULT_MOBILE_VIEW_MODE,
+  dashboardRecentCount: DEFAULT_DASHBOARD_RECENT_COUNT,
+  mobileNavItems: [...DEFAULT_MOBILE_NAV_ITEMS],
+  mobileNavIconOnly: DEFAULT_MOBILE_NAV_ICON_ONLY,
   sidebarCollapsed: false,
   inspectorOpen: true,
   expandedFolderIds: ['fld_saglik', 'fld_tasarim'],
@@ -50,21 +65,31 @@ function normalizeCoverSource(value: unknown): CoverImageSource | undefined {
 }
 
 function isValidFolder(item: unknown): item is Folder {
-  if (!item || typeof item !== 'object') return false;
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
   const f = item as Record<string, unknown>;
-  return typeof f.id === 'string' && typeof f.name === 'string';
+  return typeof f.id === 'string' && f.id.trim().length > 0 && typeof f.name === 'string';
 }
 
 function isValidNote(item: unknown): item is Note {
-  if (!item || typeof item !== 'object') return false;
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
   const n = item as Record<string, unknown>;
-  return typeof n.id === 'string' && typeof n.title === 'string' && typeof n.contentHtml === 'string';
+  return (
+    typeof n.id === 'string' &&
+    n.id.trim().length > 0 &&
+    typeof n.title === 'string' &&
+    typeof n.contentHtml === 'string'
+  );
 }
 
 function isValidReminder(item: unknown): item is Reminder {
-  if (!item || typeof item !== 'object') return false;
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
   const r = item as Record<string, unknown>;
-  return typeof r.id === 'string' && typeof r.title === 'string' && typeof r.dueDate === 'string';
+  return (
+    typeof r.id === 'string' &&
+    r.id.trim().length > 0 &&
+    typeof r.title === 'string' &&
+    typeof r.dueDate === 'string'
+  );
 }
 
 export function sanitizeFolderRecord(
@@ -177,7 +202,7 @@ export function sanitizeReminderRecord(
 }
 
 function normalizeWorkspace(raw: unknown): WorkspaceData {
-  if (!raw || typeof raw !== 'object') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('Geçersiz yedek dosyası biçimi.');
   }
   const obj = raw as Record<string, unknown>;
@@ -322,6 +347,10 @@ export class LocalStorageWorkspaceRepository implements IWorkspaceRepository {
         ...DEFAULT_PREFERENCES,
         theme: parsed.theme === 'dark' ? 'dark' : 'light',
         viewMode: parsed.viewMode === 'list' ? 'list' : 'cards',
+        mobileViewMode: normalizeMobileViewMode(parsed.mobileViewMode),
+        dashboardRecentCount: normalizeDashboardRecentCount(parsed.dashboardRecentCount),
+        mobileNavItems: normalizeMobileNavItems(parsed.mobileNavItems),
+        mobileNavIconOnly: normalizeMobileNavIconOnly(parsed.mobileNavIconOnly),
         sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
         inspectorOpen: parsed.inspectorOpen !== false,
         expandedFolderIds,
@@ -330,14 +359,24 @@ export class LocalStorageWorkspaceRepository implements IWorkspaceRepository {
         ...(quickAccessFolderIds !== undefined ? { quickAccessFolderIds } : {}),
       };
     } catch {
-      return { ...DEFAULT_PREFERENCES };
+      return {
+        ...DEFAULT_PREFERENCES,
+        mobileNavItems: [...DEFAULT_MOBILE_NAV_ITEMS],
+      };
     }
   }
 
   savePreferences(prefs: WorkspacePreferences): void {
     try {
-      localStorage.setItem(APP_CONFIG.storageKeys.preferences, JSON.stringify(prefs));
-      localStorage.setItem(APP_CONFIG.storageKeys.theme, prefs.theme);
+      const normalized: WorkspacePreferences = {
+        ...prefs,
+        mobileViewMode: normalizeMobileViewMode(prefs.mobileViewMode),
+        dashboardRecentCount: normalizeDashboardRecentCount(prefs.dashboardRecentCount),
+        mobileNavItems: normalizeMobileNavItems(prefs.mobileNavItems),
+        mobileNavIconOnly: normalizeMobileNavIconOnly(prefs.mobileNavIconOnly),
+      };
+      localStorage.setItem(APP_CONFIG.storageKeys.preferences, JSON.stringify(normalized));
+      localStorage.setItem(APP_CONFIG.storageKeys.theme, normalized.theme);
     } catch (error) {
       console.error('Menba tercihleri kaydedilemedi:', error);
     }
@@ -366,17 +405,61 @@ export class LocalStorageWorkspaceRepository implements IWorkspaceRepository {
     exportedPreferences?: ExportedWorkspacePreferences,
   ): string {
     const hasMediaAssets = mediaAssets && Object.keys(mediaAssets).length > 0;
-    const hasPreferences =
-      exportedPreferences && typeof exportedPreferences.showNoteCardCovers === 'boolean';
+    const sanitizedPreferences: ExportedWorkspacePreferences = {};
+    if (exportedPreferences) {
+      if (exportedPreferences.theme === 'light' || exportedPreferences.theme === 'dark') {
+        sanitizedPreferences.theme = exportedPreferences.theme;
+      }
+      if (exportedPreferences.viewMode === 'cards' || exportedPreferences.viewMode === 'list') {
+        sanitizedPreferences.viewMode = exportedPreferences.viewMode;
+      }
+      if (
+        exportedPreferences.mobileViewMode === 'grid' ||
+        exportedPreferences.mobileViewMode === 'card' ||
+        exportedPreferences.mobileViewMode === 'list'
+      ) {
+        sanitizedPreferences.mobileViewMode = exportedPreferences.mobileViewMode;
+      }
+      if (typeof exportedPreferences.dashboardRecentCount === 'number') {
+        sanitizedPreferences.dashboardRecentCount = normalizeDashboardRecentCount(
+          exportedPreferences.dashboardRecentCount,
+        );
+      }
+      if (Array.isArray(exportedPreferences.mobileNavItems)) {
+        sanitizedPreferences.mobileNavItems = normalizeMobileNavItems(
+          exportedPreferences.mobileNavItems,
+        );
+      }
+      if (typeof exportedPreferences.mobileNavIconOnly === 'boolean') {
+        sanitizedPreferences.mobileNavIconOnly = exportedPreferences.mobileNavIconOnly;
+      }
+      if (
+        typeof exportedPreferences.dashboardHeading === 'string' &&
+        exportedPreferences.dashboardHeading.trim().length > 0
+      ) {
+        sanitizedPreferences.dashboardHeading = exportedPreferences.dashboardHeading.trim();
+      }
+      if (Array.isArray(exportedPreferences.quickAccessFolderIds)) {
+        sanitizedPreferences.quickAccessFolderIds = Array.from(
+          new Set(
+            exportedPreferences.quickAccessFolderIds.filter(
+              (id): id is string => typeof id === 'string' && id.trim().length > 0,
+            ),
+          ),
+        );
+      }
+      if (typeof exportedPreferences.showNoteCardCovers === 'boolean') {
+        sanitizedPreferences.showNoteCardCovers = exportedPreferences.showNoteCardCovers;
+      }
+    }
+    const hasPreferences = Object.keys(sanitizedPreferences).length > 0;
     return JSON.stringify(
       {
         ...data,
         appName: APP_CONFIG.appName,
         schemaVersion: APP_CONFIG.schemaVersion,
         exportedAt: new Date().toISOString(),
-        ...(hasPreferences
-          ? { preferences: { showNoteCardCovers: exportedPreferences.showNoteCardCovers } }
-          : {}),
+        ...(hasPreferences ? { preferences: sanitizedPreferences } : {}),
         ...(hasMediaAssets ? { mediaAssets } : {}),
       },
       null,
@@ -385,9 +468,166 @@ export class LocalStorageWorkspaceRepository implements IWorkspaceRepository {
   }
 
   parseImportedJson(raw: string): WorkspaceData {
-    const parsed = JSON.parse(raw);
-    return normalizeWorkspace(parsed);
+    return validateAndParseImportedBackupJson(raw).workspace;
   }
+}
+
+export interface ParsedBackupPayload {
+  workspace: WorkspaceData;
+  rawMediaAssets: unknown;
+  importedPrefs: ExportedWorkspacePreferences | undefined;
+}
+
+export function validateAndParseImportedBackupJson(raw: string): ParsedBackupPayload {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new Error('Yedek dosyası boş veya okunamıyor.');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('JSON dosyası bozuk veya geçerli JSON biçiminde değil.');
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Geçersiz yedek dosyası biçimi.');
+  }
+
+  const obj = parsed as Record<string, unknown>;
+
+  if (
+    obj.schemaVersion !== undefined &&
+    (typeof obj.schemaVersion !== 'number' ||
+      !Number.isFinite(obj.schemaVersion) ||
+      obj.schemaVersion < 1)
+  ) {
+    throw new Error('Yedek dosyasındaki şema sürümü (schemaVersion) geçersiz.');
+  }
+
+  if (!Array.isArray(obj.folders) || !Array.isArray(obj.notes)) {
+    throw new Error('Yedek dosyasında zorunlu klasör veya not dizisi eksik.');
+  }
+
+  if (obj.reminders !== undefined && !Array.isArray(obj.reminders)) {
+    throw new Error('Yedek dosyasındaki hatırlatmalar alanı geçersiz.');
+  }
+
+  if (
+    obj.preferences !== undefined &&
+    (!obj.preferences || typeof obj.preferences !== 'object' || Array.isArray(obj.preferences))
+  ) {
+    throw new Error('Yedek dosyasındaki tercihler (preferences) bölümü geçersiz.');
+  }
+
+  if (
+    obj.mediaAssets !== undefined &&
+    (!obj.mediaAssets || typeof obj.mediaAssets !== 'object' || Array.isArray(obj.mediaAssets))
+  ) {
+    throw new Error('Yedek dosyasındaki medya (mediaAssets) bölümü geçersiz.');
+  }
+
+  const now = new Date().toISOString();
+  const seenFolderIds = new Set<string>();
+  const folders: Folder[] = [];
+
+  for (let i = 0; i < obj.folders.length; i++) {
+    const sanitized = sanitizeFolderRecord(obj.folders[i], i, now);
+    if (!sanitized) {
+      throw new Error(`Yedek dosyasında geçersiz klasör kaydı bulundu (sıra: ${i + 1}).`);
+    }
+    if (seenFolderIds.has(sanitized.id)) {
+      throw new Error(`Yedek dosyasında yinelenen klasör kimliği var (${sanitized.id}).`);
+    }
+    seenFolderIds.add(sanitized.id);
+    folders.push(sanitized);
+  }
+
+  const folderIdSet = new Set(folders.map((f) => f.id));
+  const seenNoteIds = new Set<string>();
+  const notes: Note[] = [];
+
+  for (let i = 0; i < obj.notes.length; i++) {
+    const sanitized = sanitizeNoteRecord(obj.notes[i], folderIdSet, now);
+    if (!sanitized) {
+      throw new Error(`Yedek dosyasında geçersiz not kaydı bulundu (sıra: ${i + 1}).`);
+    }
+    if (seenNoteIds.has(sanitized.id)) {
+      throw new Error(`Yedek dosyasında yinelenen not kimliği var (${sanitized.id}).`);
+    }
+    seenNoteIds.add(sanitized.id);
+    notes.push(sanitized);
+  }
+
+  const noteIdSet = new Set(notes.map((n) => n.id));
+  const rawReminders = Array.isArray(obj.reminders) ? obj.reminders : [];
+  const seenReminderIds = new Set<string>();
+  const reminders: Reminder[] = [];
+
+  for (let i = 0; i < rawReminders.length; i++) {
+    const sanitized = sanitizeReminderRecord(rawReminders[i], noteIdSet, now);
+    if (!sanitized) {
+      throw new Error(`Yedek dosyasında geçersiz hatırlatma kaydı bulundu (sıra: ${i + 1}).`);
+    }
+    if (seenReminderIds.has(sanitized.id)) {
+      throw new Error(`Yedek dosyasında yinelenen hatırlatma kimliği var (${sanitized.id}).`);
+    }
+    seenReminderIds.add(sanitized.id);
+    reminders.push(sanitized);
+  }
+
+  const workspace: WorkspaceData = {
+    schemaVersion: APP_CONFIG.schemaVersion,
+    folders,
+    notes,
+    reminders,
+  };
+
+  return {
+    workspace,
+    rawMediaAssets: obj.mediaAssets,
+    importedPrefs: parsePreferencesObject(obj.preferences),
+  };
+}
+
+function parsePreferencesObject(prefs: unknown): ExportedWorkspacePreferences | undefined {
+  if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return undefined;
+  const obj = prefs as Record<string, unknown>;
+  const result: ExportedWorkspacePreferences = {};
+  if (obj.theme === 'light' || obj.theme === 'dark') {
+    result.theme = obj.theme;
+  }
+  if (obj.viewMode === 'cards' || obj.viewMode === 'list') {
+    result.viewMode = obj.viewMode;
+  }
+  if (obj.mobileViewMode === 'grid' || obj.mobileViewMode === 'card' || obj.mobileViewMode === 'list') {
+    result.mobileViewMode = obj.mobileViewMode;
+  }
+  if (typeof obj.dashboardRecentCount === 'number' && Number.isFinite(obj.dashboardRecentCount)) {
+    result.dashboardRecentCount = normalizeDashboardRecentCount(obj.dashboardRecentCount);
+  }
+  if (Array.isArray(obj.mobileNavItems) && obj.mobileNavItems.some(isValidMobileNavItemId)) {
+    result.mobileNavItems = normalizeMobileNavItems(obj.mobileNavItems);
+  }
+  if (typeof obj.mobileNavIconOnly === 'boolean') {
+    result.mobileNavIconOnly = obj.mobileNavIconOnly;
+  }
+  if (typeof obj.dashboardHeading === 'string' && obj.dashboardHeading.trim().length > 0) {
+    result.dashboardHeading = obj.dashboardHeading.trim();
+  }
+  if (Array.isArray(obj.quickAccessFolderIds)) {
+    result.quickAccessFolderIds = Array.from(
+      new Set(
+        obj.quickAccessFolderIds.filter(
+          (id): id is string => typeof id === 'string' && id.trim().length > 0,
+        ),
+      ),
+    );
+  }
+  if (typeof obj.showNoteCardCovers === 'boolean') {
+    result.showNoteCardCovers = obj.showNoteCardCovers;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 export function extractMediaAssetsFromBackupJson(raw: string): unknown {
@@ -400,13 +640,33 @@ export function extractPreferencesFromBackupJson(
 ): ExportedWorkspacePreferences | undefined {
   const parsed = JSON.parse(raw) as Record<string, unknown> | null;
   if (!parsed || typeof parsed !== 'object') return undefined;
-  const prefs = parsed.preferences;
-  if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return undefined;
-  const obj = prefs as Record<string, unknown>;
-  if (typeof obj.showNoteCardCovers === 'boolean') {
-    return { showNoteCardCovers: obj.showNoteCardCovers };
+  return parsePreferencesObject(parsed.preferences);
+}
+
+export function saveWorkspaceStrict(data: WorkspaceData): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(APP_CONFIG.storageKeys.workspace, JSON.stringify(data));
+  } catch {
+    throw new Error('Çalışma alanı tarayıcı depolamasına kaydedilemedi (depolama alanı dolu olabilir).');
   }
-  return undefined;
+}
+
+export function savePreferencesStrict(prefs: WorkspacePreferences): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const normalized: WorkspacePreferences = {
+      ...prefs,
+      mobileViewMode: normalizeMobileViewMode(prefs.mobileViewMode),
+      dashboardRecentCount: normalizeDashboardRecentCount(prefs.dashboardRecentCount),
+      mobileNavItems: normalizeMobileNavItems(prefs.mobileNavItems),
+      mobileNavIconOnly: normalizeMobileNavIconOnly(prefs.mobileNavIconOnly),
+    };
+    localStorage.setItem(APP_CONFIG.storageKeys.preferences, JSON.stringify(normalized));
+    localStorage.setItem(APP_CONFIG.storageKeys.theme, normalized.theme);
+  } catch {
+    throw new Error('Tercihler tarayıcı depolamasına kaydedilemedi.');
+  }
 }
 
 export const workspaceRepository: IWorkspaceRepository = new LocalStorageWorkspaceRepository();

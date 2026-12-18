@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Bell,
   CheckCircle2,
   Cloud,
   CloudOff,
@@ -8,48 +11,90 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
+  FolderOpen,
   HardDrive,
+  Home,
   KeyRound,
   LayoutGrid,
   List as ListIcon,
   LogOut,
   Moon,
+  PlusCircle,
   RefreshCw,
   RotateCcw,
+  Rows3,
+  Search,
+  Settings as SettingsIcon,
+  ShieldCheck,
+  Star,
   Sun,
+  Tag,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { APP_CONFIG } from '../config/appConfig';
 import {
+  DASHBOARD_RECENT_COUNT_PRESETS,
+  DEFAULT_MOBILE_NAV_ITEMS,
+  MAX_DASHBOARD_RECENT_COUNT,
+  MIN_DASHBOARD_RECENT_COUNT,
+  MOBILE_NAV_OPTIONS,
+  moveMobileNavSlot,
+  normalizeDashboardRecentCount,
+  normalizeMobileNavItems,
+  normalizeMobileViewMode,
+  replaceMobileNavSlotItem,
+} from '../config/preferencesDefaults';
+import { MAX_AUTO_BACKUPS } from '../services/driveBackupService';
+import {
   isAndroidFirefoxStandalonePwa,
   isValidGoogleWebClientId,
 } from '../services/googleAuthService';
-import type { SyncStatusSummary, ThemeMode, ViewMode } from '../types/models';
+import type {
+  AutoBackupMetadata,
+  MobileNavItemId,
+  MobileNoteViewMode,
+  SyncStatusSummary,
+  ThemeMode,
+  ViewMode,
+} from '../types/models';
 import { formatTurkishDateTime } from '../utils/formatters';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
   theme: ThemeMode;
   viewMode: ViewMode;
+  mobileViewMode: MobileNoteViewMode;
+  dashboardRecentCount: number;
+  mobileNavItems: MobileNavItemId[];
+  mobileNavIconOnly: boolean;
   showNoteCardCovers: boolean;
   notesCount: number;
   foldersCount: number;
   remindersCount: number;
   syncStatus: SyncStatusSummary;
+  autoBackupMeta: AutoBackupMetadata;
   customGoogleClientId: string;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeViewMode: (viewMode: ViewMode) => void;
+  onChangeMobileViewMode: (mode: MobileNoteViewMode) => void;
+  onChangeDashboardRecentCount: (count: number) => void;
+  onChangeMobileNavItems: (items: MobileNavItemId[]) => void;
+  onChangeMobileNavIconOnly: (iconOnly: boolean) => void;
   onChangeShowNoteCardCovers: (show: boolean) => void;
   onConnectGoogleDrive: (customClientId?: string) => Promise<void> | void;
   onReconnectGoogleDrive: () => Promise<void> | void;
   onSyncNow: () => Promise<void> | void;
   onToggleAutoSync: (enabled: boolean) => void;
+  onToggleAutoBackup: (enabled: boolean) => void;
   onSaveCustomGoogleClientId: (clientId: string) => Promise<void> | void;
   onOpenConflictsModal: () => void;
   onRequestDisconnectGoogleDrive: () => void;
-  onExportJson: () => Promise<void> | void;
-  onImportJsonFile: (rawText: string) => Promise<{ ok: boolean; message: string }> | { ok: boolean; message: string };
+  onExportJson: () => Promise<{ ok: boolean; message: string } | void> | void;
+  onImportJsonFile: (
+    rawText: string,
+  ) => Promise<{ ok: boolean; message: string }> | { ok: boolean; message: string };
   onRequestResetSeed: () => void;
   onRequestClearAll: () => void;
 }
@@ -75,22 +120,55 @@ const GoogleGMark: React.FC = () => (
   </svg>
 );
 
+function getMobileNavIcon(id: MobileNavItemId) {
+  switch (id) {
+    case 'dashboard':
+      return Home;
+    case 'search':
+      return Search;
+    case 'all-notes':
+      return FileText;
+    case 'favorites':
+      return Star;
+    case 'tags':
+      return Tag;
+    case 'reminders':
+      return Bell;
+    case 'library':
+      return FolderOpen;
+    case 'new':
+      return PlusCircle;
+    case 'settings':
+      return SettingsIcon;
+  }
+}
+
 export const SettingsView: React.FC<SettingsViewProps> = ({
   theme,
   viewMode,
+  mobileViewMode,
+  dashboardRecentCount,
+  mobileNavItems,
+  mobileNavIconOnly,
   showNoteCardCovers,
   notesCount,
   foldersCount,
   remindersCount,
   syncStatus,
+  autoBackupMeta,
   customGoogleClientId,
   onChangeTheme,
   onChangeViewMode,
+  onChangeMobileViewMode,
+  onChangeDashboardRecentCount,
+  onChangeMobileNavItems,
+  onChangeMobileNavIconOnly,
   onChangeShowNoteCardCovers,
   onConnectGoogleDrive,
   onReconnectGoogleDrive,
   onSyncNow,
   onToggleAutoSync,
+  onToggleAutoBackup,
   onSaveCustomGoogleClientId,
   onOpenConflictsModal,
   onRequestDisconnectGoogleDrive,
@@ -106,9 +184,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     null,
   );
 
+  const normalizedRecentCount = normalizeDashboardRecentCount(dashboardRecentCount);
+  const isPresetCount = (DASHBOARD_RECENT_COUNT_PRESETS as readonly number[]).includes(
+    normalizedRecentCount,
+  );
+  const [customCountMode, setCustomCountMode] = useState(!isPresetCount);
+  const [customCountDraft, setCustomCountDraft] = useState(String(normalizedRecentCount));
+
   useEffect(() => {
     setClientIdDraft(customGoogleClientId);
   }, [customGoogleClientId]);
+
+  useEffect(() => {
+    setCustomCountDraft(String(normalizedRecentCount));
+    if (!(DASHBOARD_RECENT_COUNT_PRESETS as readonly number[]).includes(normalizedRecentCount)) {
+      setCustomCountMode(true);
+    }
+  }, [normalizedRecentCount]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -128,6 +220,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     reader.readAsText(file);
     e.target.value = '';
   };
+
+  const commitCustomCount = (rawValue: string) => {
+    const parsed = Number.parseInt(rawValue.trim(), 10);
+    if (Number.isNaN(parsed)) {
+      setCustomCountDraft(String(normalizedRecentCount));
+      return;
+    }
+    const clamped = normalizeDashboardRecentCount(parsed);
+    setCustomCountDraft(String(clamped));
+    onChangeDashboardRecentCount(clamped);
+  };
+
+  const activeMobileViewMode = normalizeMobileViewMode(mobileViewMode);
+  const activeMobileNavItems = normalizeMobileNavItems(mobileNavItems);
+  const isDefaultMobileNav = activeMobileNavItems.every(
+    (item, idx) => item === DEFAULT_MOBILE_NAV_ITEMS[idx],
+  );
 
   const isFirefoxAndroidPwa = isAndroidFirefoxStandalonePwa();
   const isSyncBusy = syncStatus.runStatus === 'syncing';
@@ -149,8 +258,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           Ayarlar
         </h2>
         <p className="mt-1 text-sm text-[var(--text-secondary)]">
-          Google Drive bulut senkronizasyonu, görünüm tercihleri, uygulama kurulumu ve JSON
-          yedekleme seçenekleri.
+          Google Drive bulut senkronizasyonu, otomatik yedekleme, görünüm tercihleri ve mobil
+          gezinme seçenekleri.
         </p>
       </div>
 
@@ -436,36 +545,121 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </section>
 
-      {/* Local-First Storage Info */}
-      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-        <div className="flex items-start gap-3.5">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
-            <HardDrive className="h-5 w-5" />
+      {/* Yedekleme Durumu (Automatic 24h Google Drive Backups) */}
+      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                Yedekleme Durumu
+              </h3>
+              <p className="mt-0.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                Senkronizasyon temiz tamamlandığında, son yedekten bu yana en az 24 saat geçtiyse
+                ve verileriniz değiştiyse Google Drive’daki{' '}
+                <strong className="font-medium text-[var(--text-primary)]">Menba/backups</strong>{' '}
+                klasörüne tam JSON yedeği kaydedilir (en fazla {MAX_AUTO_BACKUPS} yedek tutulur).
+              </p>
+            </div>
           </div>
-          <div className="space-y-1.5">
-            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-              Çevrimdışı Öncelikli Yerel Depolama
-            </h3>
-            <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
-              {APP_CONFIG.appName} internet bağlantısı olmadan da çalışabilmeniz için notlarınızı
-              ve görsellerinizi önce bu cihazdaki tarayıcı hafızasında (
-              <span className="font-mono-tabular text-xs">localStorage</span> ve{' '}
-              <span className="font-mono-tabular text-xs">IndexedDB</span>) saklar. Google Drive
-              bağlandığında değişiklikleriniz bulut ile eşitlenir; ek olarak aşağıdan her zaman
-              çevrimdışı JSON yedeği alabilirsiniz.
+
+          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit shrink-0 self-start sm:self-center">
+            <button
+              type="button"
+              onClick={() => onToggleAutoBackup(true)}
+              aria-pressed={autoBackupMeta.enabled}
+              className={`min-h-[34px] rounded-lg px-3 text-xs font-medium transition-colors ${
+                autoBackupMeta.enabled
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-subtle)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Etkin
+            </button>
+            <button
+              type="button"
+              onClick={() => onToggleAutoBackup(false)}
+              aria-pressed={!autoBackupMeta.enabled}
+              className={`min-h-[34px] rounded-lg px-3 text-xs font-medium transition-colors ${
+                !autoBackupMeta.enabled
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-subtle)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Devre Dışı
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium text-[var(--text-muted)]">Otomatik Yedekleme</p>
+            <p className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
+              {!autoBackupMeta.enabled
+                ? 'Devre dışı'
+                : syncStatus.connectionState === 'disconnected'
+                  ? 'Etkin · Drive bağlantısı bekleniyor'
+                  : 'Etkin · 24 saatte bir'}
             </p>
-            <p className="pt-1 text-xs tabular-nums text-[var(--text-muted)]">
-              Kayıtlı veri: {notesCount} not · {foldersCount} klasör · {remindersCount} hatırlatma
+          </div>
+
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium text-[var(--text-muted)]">
+              Son Başarılı Yedekleme
+            </p>
+            <p className="mt-1 text-xs font-semibold text-[var(--text-primary)] truncate">
+              {autoBackupMeta.lastBackupAt
+                ? formatTurkishDateTime(autoBackupMeta.lastBackupAt)
+                : 'Henüz yapılmadı'}
+            </p>
+          </div>
+
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium text-[var(--text-muted)]">
+              Drive’daki Otomatik Yedek
+            </p>
+            <p className="mt-1 text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+              {typeof autoBackupMeta.driveBackupCount === 'number'
+                ? `${autoBackupMeta.driveBackupCount} / ${MAX_AUTO_BACKUPS}`
+                : `0 / ${MAX_AUTO_BACKUPS}`}
             </p>
           </div>
         </div>
+
+        {autoBackupMeta.lastError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg bg-[var(--status-danger-soft)] px-3.5 py-2.5 text-xs text-[var(--status-danger)]"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>Son yedekleme hatası: {autoBackupMeta.lastError}</span>
+          </div>
+        )}
       </section>
 
-      {/* Appearance */}
-      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
+      {/* Görünüm Tercihleri */}
+      <section
+        aria-labelledby="appearance-prefs-heading"
+        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]"
+      >
+        <div className="px-5 py-4">
+          <h3
+            id="appearance-prefs-heading"
+            className="text-sm font-semibold text-[var(--text-primary)]"
+          >
+            Görünüm Tercihleri
+          </h3>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            Tema, mobil not listesi düzeni ve ana sayfa görünüm yoğunluğunu belirleyin.
+          </p>
+        </div>
+
+        {/* Tema */}
         <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h3 className="text-sm font-semibold text-[var(--text-primary)]">Tema</h3>
+            <h4 className="text-sm font-semibold text-[var(--text-primary)]">Tema</h4>
             <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
               Gündüz ve gece çalışma ortamınız için renk temasını seçin.
             </p>
@@ -498,13 +692,188 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
+        {/* Mobil Not Koleksiyonu Görünüm Modu */}
+        <div className="p-5 space-y-3">
+          <div>
+            <h4 className="text-sm font-semibold text-[var(--text-primary)]">
+              Mobil Not Koleksiyonu Görünümü
+            </h4>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              Mobil ekranlarda Ana Sayfa, Tüm Notlar, Favoriler, klasörler ve etiketlerdeki notların
+              nasıl sıralanacağını seçin (masaüstü düzenini değiştirmez).
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <button
+              type="button"
+              aria-pressed={activeMobileViewMode === 'grid'}
+              onClick={() => onChangeMobileViewMode('grid')}
+              className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
+                activeMobileViewMode === 'grid'
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]/55 text-[var(--text-primary)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+              }`}
+            >
+              <LayoutGrid
+                className={`h-4 w-4 mt-0.5 shrink-0 ${
+                  activeMobileViewMode === 'grid'
+                    ? 'text-[var(--accent-text)]'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[var(--text-primary)]">
+                  Izgara (Varsayılan)
+                </p>
+                <p className="mt-0.5 text-[11px] leading-snug text-[var(--text-secondary)]">
+                  2 sütunlu dengeli galeri kartları
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={activeMobileViewMode === 'card'}
+              onClick={() => onChangeMobileViewMode('card')}
+              className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
+                activeMobileViewMode === 'card'
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]/55 text-[var(--text-primary)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+              }`}
+            >
+              <Rows3
+                className={`h-4 w-4 mt-0.5 shrink-0 ${
+                  activeMobileViewMode === 'card'
+                    ? 'text-[var(--accent-text)]'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[var(--text-primary)]">Kart Akışı</p>
+                <p className="mt-0.5 text-[11px] leading-snug text-[var(--text-secondary)]">
+                  Tek sütunlu büyük okunaklı kartlar
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={activeMobileViewMode === 'list'}
+              onClick={() => onChangeMobileViewMode('list')}
+              className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
+                activeMobileViewMode === 'list'
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]/55 text-[var(--text-primary)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+              }`}
+            >
+              <ListIcon
+                className={`h-4 w-4 mt-0.5 shrink-0 ${
+                  activeMobileViewMode === 'list'
+                    ? 'text-[var(--accent-text)]'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[var(--text-primary)]">Kompakt Liste</p>
+                <p className="mt-0.5 text-[11px] leading-snug text-[var(--text-secondary)]">
+                  Görselsiz, yüksek yoğunluklu satırlar
+                </p>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        {/* Ana Sayfada Gösterilecek Son Düzenlenen Not Sayısı */}
+        <div className="p-5 space-y-3">
+          <div>
+            <h4 className="text-sm font-semibold text-[var(--text-primary)]">
+              Ana Sayfada Gösterilecek Son Düzenlenen Not Sayısı
+            </h4>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              Yalnızca Ana Sayfa’daki “Son Düzenlenenler” listesini etkiler (varsayılan: 6).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit">
+              {DASHBOARD_RECENT_COUNT_PRESETS.map((preset) => {
+                const isSelected = !customCountMode && normalizedRecentCount === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      setCustomCountMode(false);
+                      onChangeDashboardRecentCount(preset);
+                    }}
+                    className={`min-h-[34px] min-w-[40px] rounded-lg px-3 text-xs font-medium tabular-nums transition-colors ${
+                      isSelected
+                        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-subtle)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                aria-pressed={customCountMode}
+                onClick={() => setCustomCountMode(true)}
+                className={`min-h-[34px] rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                  customCountMode
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-subtle)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Özel Sayı
+              </button>
+            </div>
+
+            {customCountMode && (
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={MIN_DASHBOARD_RECENT_COUNT}
+                  max={MAX_DASHBOARD_RECENT_COUNT}
+                  value={customCountDraft}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomCountDraft(val);
+                    const parsed = Number.parseInt(val, 10);
+                    if (
+                      !Number.isNaN(parsed) &&
+                      parsed >= MIN_DASHBOARD_RECENT_COUNT &&
+                      parsed <= MAX_DASHBOARD_RECENT_COUNT
+                    ) {
+                      onChangeDashboardRecentCount(parsed);
+                    }
+                  }}
+                  onBlur={() => commitCustomCount(customCountDraft)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      commitCustomCount(customCountDraft);
+                    }
+                  }}
+                  aria-label="Özel son düzenlenen not sayısı"
+                  className="h-9 w-20 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium tabular-nums text-[var(--text-primary)]"
+                />
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  ({MIN_DASHBOARD_RECENT_COUNT}–{MAX_DASHBOARD_RECENT_COUNT})
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Masaüstü Varsayılan Not Görünümü */}
         <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-              Varsayılan Not Görünümü
-            </h3>
+            <h4 className="text-sm font-semibold text-[var(--text-primary)]">
+              Masaüstü Varsayılan Not Görünümü
+            </h4>
             <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-              Not listelerinin kart veya kompakt satır düzeninde açılmasını belirleyin.
+              Geniş ekranlarda not listelerinin kart veya satır düzeninde açılmasını belirleyin.
             </p>
           </div>
           <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit">
@@ -535,13 +904,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
+        {/* Kapak Görselleri */}
         <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            <h4 className="text-sm font-semibold text-[var(--text-primary)]">
               Not Kartlarında Kapak Görsellerini Göster
-            </h3>
+            </h4>
             <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-              Açıkken kapaklı kartlarda özet yerine kapak görseli, başlık, klasör ve etiketler yer alır.
+              Açıkken kapaklı kartlarda ve mobil ızgarada kapak görseli ön plana çıkar.
             </p>
           </div>
           <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit shrink-0">
@@ -571,6 +941,157 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <EyeOff className="h-3.5 w-3.5" />
               <span>Gizle</span>
             </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Navigasyonu Kişiselleştir */}
+      <section
+        aria-labelledby="mobile-nav-custom-heading"
+        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3
+              id="mobile-nav-custom-heading"
+              className="text-sm font-semibold text-[var(--text-primary)]"
+            >
+              Navigasyonu Kişiselleştir
+            </h3>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              Mobil alt gezinme çubuğundaki 5 kısayol konumunu seçin ve sıralayın. Aynı kısayol
+              birden fazla yuvaya atandığında yuvalar otomatik yer değiştirir.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={isDefaultMobileNav}
+            onClick={() => onChangeMobileNavItems([...DEFAULT_MOBILE_NAV_ITEMS])}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-45 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0 w-fit"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Varsayılana Dön</span>
+          </button>
+        </div>
+
+        <div className="space-y-2">
+          {activeMobileNavItems.map((slotId, index) => {
+            const SlotIcon = getMobileNavIcon(slotId);
+            return (
+              <div
+                key={`slot-${index}`}
+                className="flex items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3 py-2"
+              >
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-subtle)] text-[11px] font-semibold tabular-nums text-[var(--text-muted)]">
+                  {index + 1}
+                </span>
+
+                <SlotIcon className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
+
+                <select
+                  aria-label={`Alt menü ${index + 1}. kısayol`}
+                  value={slotId}
+                  onChange={(e) => {
+                    const nextId = e.target.value as MobileNavItemId;
+                    onChangeMobileNavItems(
+                      replaceMobileNavSlotItem(activeMobileNavItems, index, nextId),
+                    );
+                  }}
+                  className="h-9 flex-1 min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)]"
+                >
+                  {MOBILE_NAV_OPTIONS.map((opt) => {
+                    const usedElsewhere = activeMobileNavItems.some(
+                      (id, idx) => idx !== index && id === opt.id,
+                    );
+                    return (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                        {usedElsewhere ? ' (yer değiştirir)' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={index === 0}
+                    onClick={() =>
+                      onChangeMobileNavItems(
+                        moveMobileNavSlot(activeMobileNavItems, index, index - 1),
+                      )
+                    }
+                    title="Yukarı / sola taşı"
+                    aria-label={`${index + 1}. kısayolu sola taşı`}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-35 disabled:pointer-events-none"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={index === activeMobileNavItems.length - 1}
+                    onClick={() =>
+                      onChangeMobileNavItems(
+                        moveMobileNavSlot(activeMobileNavItems, index, index + 1),
+                      )
+                    }
+                    title="Aşağı / sağa taşı"
+                    aria-label={`${index + 1}. kısayolu sağa taşı`}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-35 disabled:pointer-events-none"
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <label
+          htmlFor="menba-mobile-nav-icon-only"
+          className="flex min-h-[44px] items-start gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3.5 py-3 cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+        >
+          <input
+            id="menba-mobile-nav-icon-only"
+            type="checkbox"
+            checked={mobileNavIconOnly}
+            onChange={(e) => onChangeMobileNavIconOnly(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 rounded border-[var(--border-strong)] accent-[var(--accent-primary)] cursor-pointer"
+          />
+          <span className="min-w-0 flex-1">
+            <span className="block text-xs font-semibold text-[var(--text-primary)]">
+              Sadece Simge Göster
+            </span>
+            <span className="mt-0.5 block text-[11px] leading-snug text-[var(--text-secondary)]">
+              İşaretlendiğinde mobil alt gezinme çubuğundaki metin etiketleri gizlenir ve yalnızca
+              simgeler ortalanarak gösterilir.
+            </span>
+          </span>
+        </label>
+      </section>
+
+      {/* Local-First Storage Info */}
+      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+        <div className="flex items-start gap-3.5">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+            <HardDrive className="h-5 w-5" />
+          </div>
+          <div className="space-y-1.5">
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              Çevrimdışı Öncelikli Yerel Depolama
+            </h3>
+            <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+              {APP_CONFIG.appName} internet bağlantısı olmadan da çalışabilmeniz için notlarınızı
+              ve görsellerinizi önce bu cihazdaki tarayıcı hafızasında (
+              <span className="font-mono-tabular text-xs">localStorage</span> ve{' '}
+              <span className="font-mono-tabular text-xs">IndexedDB</span>) saklar. Google Drive
+              bağlandığında değişiklikleriniz bulut ile eşitlenir; ek olarak aşağıdan her zaman
+              çevrimdışı JSON yedeği alabilirsiniz.
+            </p>
+            <p className="pt-1 text-xs tabular-nums text-[var(--text-muted)]">
+              Kayıtlı veri: {notesCount} not · {foldersCount} klasör · {remindersCount} hatırlatma
+            </p>
           </div>
         </div>
       </section>
@@ -607,11 +1128,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={async () => {
-              await onExportJson();
-              setFeedback({
-                type: 'success',
-                message: 'Yedek dosyası (.json) indirildi.',
-              });
+              const result = await onExportJson();
+              if (result && typeof result === 'object' && 'ok' in result) {
+                setFeedback({
+                  type: result.ok ? 'success' : 'error',
+                  message: result.message,
+                });
+              } else {
+                setFeedback({
+                  type: 'success',
+                  message: 'Yedek dosyası (.json) indirildi.',
+                });
+              }
             }}
             className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[var(--accent-primary)] px-4 py-2 text-sm font-medium text-[var(--accent-on-primary)] hover:bg-[var(--accent-hover)] transition-colors whitespace-nowrap"
           >

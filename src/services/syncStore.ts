@@ -1,4 +1,5 @@
 import type {
+  AutoBackupMetadata,
   GoogleSyncProfile,
   SyncBaseSnapshot,
   SyncConflict,
@@ -16,6 +17,7 @@ const KEY_BASE_SNAPSHOT = 'sync_base_snapshot';
 const KEY_TOMBSTONES = 'local_tombstones';
 const KEY_CONFLICTS = 'pending_conflicts';
 const KEY_PREFS_DIRTY_AT = 'prefs_dirty_at';
+const KEY_AUTO_BACKUP_META = 'auto_backup_meta';
 
 let syncDbPromise: Promise<IDBDatabase | null> | null = null;
 const memoryFallback = new Map<string, unknown>();
@@ -213,6 +215,36 @@ export async function savePrefsDirtyAt(timestamp: string | null): Promise<void> 
   await writeKv(KEY_PREFS_DIRTY_AT, timestamp);
 }
 
+const DEFAULT_AUTO_BACKUP_META: AutoBackupMetadata = {
+  enabled: true,
+};
+
+export async function loadAutoBackupMeta(): Promise<AutoBackupMetadata> {
+  const raw = await readKv<Partial<AutoBackupMetadata> | null>(KEY_AUTO_BACKUP_META, null);
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_AUTO_BACKUP_META };
+  }
+  return {
+    enabled: raw.enabled !== false,
+    ...(typeof raw.lastBackupAt === 'string' ? { lastBackupAt: raw.lastBackupAt } : {}),
+    ...(typeof raw.lastBackupFingerprint === 'string'
+      ? { lastBackupFingerprint: raw.lastBackupFingerprint }
+      : {}),
+    ...(typeof raw.lastAttemptAt === 'string' ? { lastAttemptAt: raw.lastAttemptAt } : {}),
+    ...(typeof raw.driveBackupCount === 'number' && Number.isFinite(raw.driveBackupCount)
+      ? { driveBackupCount: raw.driveBackupCount }
+      : {}),
+    ...(typeof raw.lastBackupFileName === 'string'
+      ? { lastBackupFileName: raw.lastBackupFileName }
+      : {}),
+    ...(typeof raw.lastError === 'string' ? { lastError: raw.lastError } : {}),
+  };
+}
+
+export async function saveAutoBackupMeta(meta: AutoBackupMetadata): Promise<void> {
+  await writeKv(KEY_AUTO_BACKUP_META, meta);
+}
+
 export async function clearAllSyncState(): Promise<void> {
   await Promise.all([
     deleteKv(KEY_PROFILE),
@@ -220,5 +252,6 @@ export async function clearAllSyncState(): Promise<void> {
     deleteKv(KEY_TOMBSTONES),
     deleteKv(KEY_CONFLICTS),
     deleteKv(KEY_PREFS_DIRTY_AT),
+    deleteKv(KEY_AUTO_BACKUP_META),
   ]);
 }

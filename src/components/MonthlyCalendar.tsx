@@ -247,8 +247,8 @@ export const MonthlyCalendar: React.FC<MonthlyCalendarProps> = ({
             >
               <span className="flex h-8 w-full items-center justify-center">
                 {isToday && isSelected ? (
-                  <span className="inline-flex h-8 w-[36px] shrink-0 items-center justify-center rounded-full border-2 border-[var(--accent-primary)] bg-[var(--accent-soft)]">
-                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-on-primary)] text-[12px] font-semibold leading-none tabular-nums">
+                  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-[var(--accent-primary)] bg-[var(--accent-soft)]">
+                    <span className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-on-primary)] text-[11.5px] font-semibold leading-none tabular-nums">
                       {day}
                     </span>
                   </span>
@@ -257,7 +257,7 @@ export const MonthlyCalendar: React.FC<MonthlyCalendarProps> = ({
                     {day}
                   </span>
                 ) : isSelected ? (
-                  <span className="inline-flex h-[30px] w-[34px] shrink-0 items-center justify-center rounded-full border-2 border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-text)] text-[12.5px] font-semibold leading-none tabular-nums transition-colors">
+                  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-text)] text-[12.5px] font-semibold leading-none tabular-nums transition-colors">
                     {day}
                   </span>
                 ) : (

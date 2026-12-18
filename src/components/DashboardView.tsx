@@ -10,14 +10,15 @@ import {
 } from 'lucide-react';
 import { APP_CONFIG } from '../config/appConfig';
 import { getFolderColorOption, getFolderIconClass } from '../config/folderColors';
-import type { Folder, NavSection, Note, Reminder } from '../types/models';
+import { normalizeDashboardRecentCount } from '../config/preferencesDefaults';
+import type { Folder, MobileNoteViewMode, NavSection, Note, Reminder } from '../types/models';
 import {
   extractSafeNoteSummary,
   formatTodayHeading,
   getDescendantFolderIds,
 } from '../utils/formatters';
 import { DashboardCalendarWidget } from './DashboardCalendarWidget';
-import { NoteCard } from './NoteCard';
+import { MobileNotesCollection, NoteCard } from './NoteCard';
 
 interface DashboardViewProps {
   notes: Note[];
@@ -26,6 +27,8 @@ interface DashboardViewProps {
   dashboardHeading?: string;
   quickAccessFolderIds?: string[];
   showNoteCardCovers?: boolean;
+  mobileViewMode?: MobileNoteViewMode;
+  dashboardRecentCount?: number;
   onChangeDashboardHeading: (heading: string) => void;
   onOpenNote: (noteId: string) => void;
   onCreateNote: (folderId?: string | null) => void;
@@ -45,6 +48,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   dashboardHeading,
   quickAccessFolderIds,
   showNoteCardCovers = true,
+  mobileViewMode,
+  dashboardRecentCount,
   onChangeDashboardHeading,
   onOpenNote,
   onCreateNote,
@@ -113,11 +118,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setIsEditingHeading(false);
   };
 
+  const recentLimit = normalizeDashboardRecentCount(dashboardRecentCount);
+
   const recentNotes = useMemo(() => {
     return [...notes]
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-      .slice(0, 6);
-  }, [notes]);
+      .slice(0, recentLimit);
+  }, [notes, recentLimit]);
 
   const favoriteNotes = useMemo(() => {
     return notes
@@ -314,20 +321,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {recentNotes.map((note) => (
-                  <NoteCard
-                    key={note.id}
-                    note={note}
+              <>
+                <div className="lg:hidden">
+                  <MobileNotesCollection
+                    notes={recentNotes}
                     folders={folders}
+                    mobileViewMode={mobileViewMode}
                     showCover={showNoteCardCovers}
-                    onOpen={onOpenNote}
+                    onOpenNote={onOpenNote}
                     onToggleFavorite={onToggleFavorite}
-                    onRequestDelete={onRequestDeleteNote}
-                    onRequestMove={onRequestMoveNote}
+                    onRequestDeleteNote={onRequestDeleteNote}
+                    onRequestMoveNote={onRequestMoveNote}
                   />
-                ))}
-              </div>
+                </div>
+                <div className="hidden lg:grid lg:grid-cols-2 gap-4">
+                  {recentNotes.map((note) => (
+                    <NoteCard
+                      key={note.id}
+                      note={note}
+                      folders={folders}
+                      showCover={showNoteCardCovers}
+                      onOpen={onOpenNote}
+                      onToggleFavorite={onToggleFavorite}
+                      onRequestDelete={onRequestDeleteNote}
+                      onRequestMove={onRequestMoveNote}
+                    />
+                  ))}
+                </div>
+              </>
             )}
           </section>
 

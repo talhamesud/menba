@@ -8,8 +8,10 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { DashboardView } from './components/DashboardView';
 import { FolderModal } from './components/FolderModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { LibraryView } from './components/LibraryView';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { MobilePageNavBar } from './components/MobilePageNavBar';
+import { MobileQuickCreateModal } from './components/MobileQuickCreateModal';
 import { MoveNoteModal } from './components/MoveNoteModal';
 import { NotesCollectionView } from './components/NotesCollectionView';
 import { PageEditorView } from './components/PageEditorView';
@@ -28,8 +30,20 @@ import { TagsView } from './components/TagsView';
 import { TopBar } from './components/TopBar';
 import { APP_CONFIG } from './config/appConfig';
 import { getFolderColorOption } from './config/folderColors';
+import {
+  normalizeDashboardRecentCount,
+  normalizeMobileNavIconOnly,
+  normalizeMobileNavItems,
+  normalizeMobileViewMode,
+} from './config/preferencesDefaults';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { fetchDriveUserInfo } from './services/driveApiClient';
+import {
+  extractExportedPreferencesForBackup,
+  refreshDriveAutoBackupCount,
+  runAutoDriveBackupIfEligible,
+  verifyBackupPayloadIntegrity,
+} from './services/driveBackupService';
 import { runGoogleDriveSync } from './services/driveSyncEngine';
 import {
   clearMemoryAccessToken,
@@ -49,15 +63,19 @@ import {
   subscribeHandoffSyncCompleted,
 } from './services/googleAuthService';
 import {
+  exportMediaAssetsForNotesVerified,
+  applyValidatedMediaAssetsAtomically,
   clearAllImagesFromStore,
   collectWorkspaceImageIds,
-  exportMediaAssetsForNotes,
-  importMediaAssetsFromBackup,
   pruneUnusedImages,
+  restoreImageStoreSnapshot,
+  snapshotAllImagesFromStore,
+  validateMediaAssetsForImport,
 } from './services/imageStore';
 import {
-  extractMediaAssetsFromBackupJson,
-  extractPreferencesFromBackupJson,
+  savePreferencesStrict,
+  saveWorkspaceStrict,
+  validateAndParseImportedBackupJson,
   workspaceRepository,
   writeWorkspaceLocalMeta,
 } from './services/storageRepository';
@@ -68,17 +86,20 @@ import {
 } from './services/syncMerge';
 import {
   clearAllSyncState,
+  loadAutoBackupMeta,
   loadLocalTombstones,
   loadPendingConflicts,
   loadSyncBaseSnapshot,
   loadSyncProfile,
   recordLocalTombstones,
+  saveAutoBackupMeta,
   saveLocalTombstones,
   savePendingConflicts,
   savePrefsDirtyAt,
   saveSyncProfile,
 } from './services/syncStore';
 import type {
+  AutoBackupMetadata,
   ConflictResolutionChoice,
   CoverAspectRatio,
   CoverImageSource,
@@ -86,6 +107,8 @@ import type {
   FolderColorId,
   GoogleSyncProfile,
   ImageAttribution,
+  MobileNavItemId,
+  MobileNoteViewMode,
   NavSection,
   Note,
   Reminder,
@@ -206,6 +229,7 @@ export default function App() {
   // Modals state
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchInitialQuery, setSearchInitialQuery] = useState('');
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [folderModalState, setFolderModalState] = useState<{
     open: boolean;
     mode: 'create' | 'rename';
@@ -221,7 +245,7 @@ export default function App() {
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Google Drive Cloud Sync state
+  // Google Drive Cloud Sync & Auto-Backup state
   const isOnline = useOnlineStatus();
   const [syncProfile, setSyncProfile] = useState<GoogleSyncProfile | null>(null);
   const [syncBaseSnapshot, setSyncBaseSnapshot] = useState<SyncBaseSnapshot | null>(null);
@@ -231,6 +255,7 @@ export default function App() {
   const [syncError, setSyncError] = useState<string | undefined>(undefined);
   const [missingMediaCount, setMissingMediaCount] = useState(0);
   const [hasMemoryToken, setHasMemoryToken] = useState(false);
+  const [autoBackupMeta, setAutoBackupMeta] = useState<AutoBackupMetadata>({ enabled: true });
   const [externalSyncSeq, setExternalSyncSeq] = useState(0);
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
   const [isHandoffTabMode, setIsHandoffTabMode] = useState<boolean>(() => isDriveAuthHandoffTab());
@@ -262,7 +287,12 @@ export default function App() {
   const syncProfileRef = useRef(syncProfile);
   syncProfileRef.current = syncProfile;
   const localMutationSeqRef = useRef(0);
+  const lastCleanSyncSeqRef = useRef<number | null>(null);
   const syncInFlightRef = useRef(false);
+  const localTombstonesRef = useRef<SyncTombstone[]>([]);
+  localTombstonesRef.current = localTombstones;
+  const syncBaseSnapshotRef = useRef<SyncBaseSnapshot | null>(null);
+  syncBaseSnapshotRef.current = syncBaseSnapshot;
   const lastPrefsHashRef = useRef(computeSyncedPreferencesHash(prefs));
   const isApplyingSyncUpdateRef = useRef(false);
   const isHandoffTabModeRef = useRef(isHandoffTabMode);
@@ -1358,33 +1388,121 @@ export default function App() {
   );
 
   // Settings / Backup actions
-  const handleExportJson = useCallback(async () => {
-    const mediaAssets = await exportMediaAssetsForNotes(workspace.notes);
-    const json = workspaceRepository.exportJson(workspace, mediaAssets, {
-      showNoteCardCovers: prefs.showNoteCardCovers !== false,
-    });
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const triggerJsonFileDownload = useCallback((jsonText: string, fileName: string) => {
+    if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const today = new Date().toISOString().slice(0, 10);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${APP_CONFIG.appName.toLowerCase()}-yedek-${today}.json`;
+    link.download = fileName;
     document.body.appendChild(link);
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-  }, [workspace, prefs.showNoteCardCovers]);
+  }, []);
+
+  const handleExportJson = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const mediaReport = await exportMediaAssetsForNotesVerified(workspace.notes);
+      if (mediaReport.failedAssets.length > 0) {
+        const failedSummary = mediaReport.failedAssets
+          .map((item) => `${item.id} (${item.reason})`)
+          .join(', ');
+        const msg = `Görsel dışa aktarma başarısız oldu: ${failedSummary}`;
+        showToast(msg);
+        return { ok: false, message: msg };
+      }
+
+      const json = workspaceRepository.exportJson(
+        workspace,
+        mediaReport.mediaAssets,
+        extractExportedPreferencesForBackup(prefs),
+      );
+      const integrity = verifyBackupPayloadIntegrity(
+        json,
+        workspace,
+        Object.keys(mediaReport.mediaAssets),
+      );
+      if (!integrity.ok) {
+        const msg = `Dışa aktarılan yedek doğrulanamadı: ${integrity.reason}`;
+        showToast(msg);
+        return { ok: false, message: msg };
+      }
+
+      const today = new Date().toISOString().slice(0, 10);
+      triggerJsonFileDownload(json, `${APP_CONFIG.appName.toLowerCase()}-yedek-${today}.json`);
+
+      if (mediaReport.missingIds.length > 0) {
+        const warnMsg = `Yedek indirildi ancak ${mediaReport.missingIds.length} görsel yerel depoda bulunamadığı için dahil edilemedi (${mediaReport.missingIds.join(', ')}).`;
+        showToast(warnMsg);
+        return { ok: false, message: warnMsg };
+      }
+
+      return {
+        ok: true,
+        message:
+          mediaReport.expectedIds.length > 0
+            ? `Yedek dosyası (.json) indirildi (${mediaReport.expectedIds.length} görsel doğrulandı).`
+            : 'Yedek dosyası (.json) indirildi.',
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'JSON yedeği oluşturulamadı.';
+      showToast(msg);
+      return { ok: false, message: msg };
+    }
+  }, [workspace, prefs, showToast, triggerJsonFileDownload]);
 
   const handleImportJsonFile = useCallback(
     async (rawText: string) => {
       try {
-        const parsed = workspaceRepository.parseImportedJson(rawText);
-        const rawAssets = extractMediaAssetsFromBackupJson(rawText);
-        const importedPrefs = extractPreferencesFromBackupJson(rawText);
-        const importedImagesCount = await importMediaAssetsFromBackup(rawAssets);
+        // 1. Validate JSON syntax, required fields, and media readability BEFORE touching anything
+        const {
+          workspace: parsed,
+          rawMediaAssets,
+          importedPrefs,
+        } = validateAndParseImportedBackupJson(rawText);
+        const referencedImageIds = collectWorkspaceImageIds(parsed.notes);
+        const validatedMedia = await validateMediaAssetsForImport(
+          rawMediaAssets,
+          referencedImageIds,
+        );
+
+        // 2. Build & download a full safety backup of current workspace + media + prefs first
+        const prev = workspaceRef.current;
+        const prevPrefs = prefsRef.current;
+        const safetyMediaReport = await exportMediaAssetsForNotesVerified(prev.notes);
+        if (safetyMediaReport.failedAssets.length > 0) {
+          const failedSummary = safetyMediaReport.failedAssets
+            .map((item) => `${item.id} (${item.reason})`)
+            .join(', ');
+          throw new Error(
+            `Mevcut verilerin güvenlik yedeği oluşturulamadı (${failedSummary}). İçe aktarma iptal edildi.`,
+          );
+        }
+        const safetyJson = workspaceRepository.exportJson(
+          prev,
+          safetyMediaReport.mediaAssets,
+          extractExportedPreferencesForBackup(prevPrefs),
+        );
+        const safetyCheck = verifyBackupPayloadIntegrity(
+          safetyJson,
+          prev,
+          Object.keys(safetyMediaReport.mediaAssets),
+        );
+        if (!safetyCheck.ok) {
+          throw new Error(
+            `Mevcut verilerin güvenlik yedeği doğrulanamadı (${safetyCheck.reason}). İçe aktarma iptal edildi.`,
+          );
+        }
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        triggerJsonFileDownload(
+          safetyJson,
+          `${APP_CONFIG.appName.toLowerCase()}-guvenlik-yedegi-${stamp}.json`,
+        );
+
+        // 3. Prepare next state + rollback snapshots before writing
         const validFolderIds = new Set(parsed.folders.map((f) => f.id));
         const now = new Date().toISOString();
-        const prev = workspaceRef.current;
         const nextNoteIds = new Set(parsed.notes.map((n) => n.id));
         const nextFolderIds = new Set(parsed.folders.map((f) => f.id));
         const nextReminderIds = new Set(parsed.reminders.map((r) => r.id));
@@ -1400,40 +1518,90 @@ export default function App() {
             .map((r) => ({ entityType: 'reminder' as const, id: r.id, deletedAt: now })),
         ];
 
-        markLocalWorkspaceMutated();
-        if (removedTombstones.length > 0) {
-          void recordLocalTombstones(removedTombstones).then(setLocalTombstones);
-        }
-
-        setWorkspace(parsed);
-        void pruneUnusedImages(collectWorkspaceImageIds(parsed.notes));
-        setPrefs((prevPrefs) => ({
+        const nextQuickAccess = Array.isArray(importedPrefs?.quickAccessFolderIds)
+          ? importedPrefs.quickAccessFolderIds.filter((id) => validFolderIds.has(id))
+          : prevPrefs.quickAccessFolderIds?.filter((id) => validFolderIds.has(id));
+        const nextPrefs: WorkspacePreferences = {
           ...prevPrefs,
+          ...(importedPrefs?.theme ? { theme: importedPrefs.theme } : {}),
+          ...(importedPrefs?.viewMode ? { viewMode: importedPrefs.viewMode } : {}),
+          ...(importedPrefs?.mobileViewMode
+            ? { mobileViewMode: normalizeMobileViewMode(importedPrefs.mobileViewMode) }
+            : {}),
+          ...(typeof importedPrefs?.dashboardRecentCount === 'number'
+            ? {
+                dashboardRecentCount: normalizeDashboardRecentCount(
+                  importedPrefs.dashboardRecentCount,
+                ),
+              }
+            : {}),
+          ...(Array.isArray(importedPrefs?.mobileNavItems)
+            ? { mobileNavItems: normalizeMobileNavItems(importedPrefs.mobileNavItems) }
+            : {}),
+          ...(typeof importedPrefs?.mobileNavIconOnly === 'boolean'
+            ? {
+                mobileNavIconOnly: normalizeMobileNavIconOnly(
+                  importedPrefs.mobileNavIconOnly,
+                ),
+              }
+            : {}),
+          ...(importedPrefs?.dashboardHeading
+            ? { dashboardHeading: importedPrefs.dashboardHeading }
+            : {}),
           expandedFolderIds: prevPrefs.expandedFolderIds.filter((id) => validFolderIds.has(id)),
           ...(typeof importedPrefs?.showNoteCardCovers === 'boolean'
             ? { showNoteCardCovers: importedPrefs.showNoteCardCovers }
             : {}),
-          ...(prevPrefs.quickAccessFolderIds !== undefined
-            ? {
-                quickAccessFolderIds: prevPrefs.quickAccessFolderIds.filter((id) =>
-                  validFolderIds.has(id),
-                ),
-              }
-            : {}),
-        }));
-        setActiveNoteId(null);
-        setActiveFolderId(null);
-        setActiveSection('dashboard');
-        const resetHistory: NavHistoryState = { entries: [{ section: 'dashboard' }], index: 0 };
-        navHistoryRef.current = resetHistory;
-        setNavHistory(resetHistory);
-        return {
-          ok: true,
-          message:
-            importedImagesCount > 0
-              ? `Yedek başarıyla yüklendi (${parsed.notes.length} not, ${parsed.folders.length} klasör, ${importedImagesCount} görsel).`
-              : `Yedek başarıyla yüklendi (${parsed.notes.length} not, ${parsed.folders.length} klasör).`,
+          ...(nextQuickAccess !== undefined ? { quickAccessFolderIds: nextQuickAccess } : {}),
         };
+
+        const prevTombstones = await loadLocalTombstones();
+        const prevImageSnapshot = await snapshotAllImagesFromStore();
+
+        // 4. Atomic write with full rollback on error
+        try {
+          const importedImagesCount = await applyValidatedMediaAssetsAtomically(validatedMedia);
+          const nextTombstones =
+            removedTombstones.length > 0
+              ? await recordLocalTombstones(removedTombstones)
+              : prevTombstones;
+
+          saveWorkspaceStrict(parsed);
+          savePreferencesStrict(nextPrefs);
+
+          markLocalWorkspaceMutated();
+          setLocalTombstones(nextTombstones);
+          setWorkspace(parsed);
+          setPrefs(nextPrefs);
+          void pruneUnusedImages(referencedImageIds);
+          setActiveNoteId(null);
+          setActiveFolderId(null);
+          setActiveSection('dashboard');
+          const resetHistory: NavHistoryState = { entries: [{ section: 'dashboard' }], index: 0 };
+          navHistoryRef.current = resetHistory;
+          setNavHistory(resetHistory);
+
+          return {
+            ok: true,
+            message:
+              importedImagesCount > 0
+                ? `Önceki verilerinizin güvenlik kopyası indirildi. Yedek başarıyla yüklendi (${parsed.notes.length} not, ${parsed.folders.length} klasör, ${importedImagesCount} görsel).`
+                : `Önceki verilerinizin güvenlik kopyası indirildi. Yedek başarıyla yüklendi (${parsed.notes.length} not, ${parsed.folders.length} klasör).`,
+          };
+        } catch (commitError) {
+          await restoreImageStoreSnapshot(
+            prevImageSnapshot,
+            validatedMedia.map((asset) => asset.id),
+          ).catch(() => {});
+          try {
+            workspaceRepository.saveWorkspace(prev);
+            workspaceRepository.savePreferences(prevPrefs);
+          } catch {
+            // Best-effort restore
+          }
+          await saveLocalTombstones(prevTombstones).catch(() => {});
+          throw commitError;
+        }
       } catch (err) {
         return {
           ok: false,
@@ -1441,7 +1609,7 @@ export default function App() {
         };
       }
     },
-    [markLocalWorkspaceMutated],
+    [markLocalWorkspaceMutated, triggerJsonFileDownload],
   );
 
   const handleRequestResetSeed = useCallback(() => {
@@ -1536,6 +1704,59 @@ export default function App() {
     });
   }, [showToast, markLocalWorkspaceMutated]);
 
+  const triggerAutoBackupCheck = useCallback(
+    async (options?: {
+      accessTokenOverride?: string;
+      syncCleanlyCompleted?: boolean;
+      workspaceOverride?: WorkspaceData;
+      prefsOverride?: WorkspacePreferences;
+      driveFolderIdOverride?: string;
+    }) => {
+      const token =
+        options?.accessTokenOverride ?? getValidMemoryAccessToken()?.accessToken ?? null;
+      const currentSeq = localMutationSeqRef.current;
+      const hasNoPendingChanges =
+        localTombstonesRef.current.length === 0 &&
+        countLocalPendingChanges(
+          workspaceRef.current,
+          prefsRef.current,
+          localTombstonesRef.current,
+          syncBaseSnapshotRef.current,
+        ) === 0;
+      const syncClean =
+        options?.syncCleanlyCompleted !== undefined
+          ? options.syncCleanlyCompleted &&
+            !syncInFlightRef.current &&
+            missingMediaCount === 0 &&
+            syncConflicts.length === 0 &&
+            hasNoPendingChanges &&
+            lastCleanSyncSeqRef.current === currentSeq
+          : Boolean(
+              syncProfileRef.current &&
+                syncRunStatus === 'synced' &&
+                !syncInFlightRef.current &&
+                syncConflicts.length === 0 &&
+                missingMediaCount === 0 &&
+                !bootstrapPrompt.open &&
+                hasNoPendingChanges &&
+                lastCleanSyncSeqRef.current === currentSeq,
+            );
+      const outcome = await runAutoDriveBackupIfEligible({
+        accessToken: token,
+        driveRootFolderId: options?.driveFolderIdOverride ?? syncProfileRef.current?.driveFolderId,
+        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        syncCleanlyCompleted: syncClean,
+        workspace: options?.workspaceOverride ?? workspaceRef.current,
+        prefs: options?.prefsOverride ?? prefsRef.current,
+        canProceedCleanly: () =>
+          !syncInFlightRef.current && localMutationSeqRef.current === currentSeq,
+      });
+      setAutoBackupMeta(outcome.meta);
+      return outcome;
+    },
+    [syncRunStatus, syncConflicts.length, missingMediaCount, bootstrapPrompt.open],
+  );
+
   // ------------------------------------------------------------
   // Google Drive Cloud Sync Execution & Lifecycle
   // ------------------------------------------------------------
@@ -1583,6 +1804,7 @@ export default function App() {
         });
 
         if (outcome.kind === 'needs_bootstrap_choice') {
+          lastCleanSyncSeqRef.current = null;
           setBootstrapPrompt({
             open: true,
             remoteSummary: outcome.remoteSummary,
@@ -1594,7 +1816,8 @@ export default function App() {
 
         // Only apply merged workspace/prefs if user didn't make concurrent edits mid-sync;
         // if user edited mid-sync, skip overwriting active workspace and trigger follow-up sync!
-        if (localMutationSeqRef.current === startMutationSeq) {
+        const appliedCleanly = localMutationSeqRef.current === startMutationSeq;
+        if (appliedCleanly) {
           isApplyingSyncUpdateRef.current = true;
           try {
             setWorkspace(outcome.workspace);
@@ -1607,7 +1830,8 @@ export default function App() {
             }, 0);
           }
         } else {
-          // Concurrent edit happened during sync -> schedule quick follow-up sync
+          // Concurrent edit happened during sync -> defer backup & schedule quick follow-up sync
+          lastCleanSyncSeqRef.current = null;
           window.setTimeout(() => {
             void executeDriveSync({ silentAuthOnly: true });
           }, 900);
@@ -1639,6 +1863,7 @@ export default function App() {
         }
 
         if (outcome.conflicts.length > 0) {
+          lastCleanSyncSeqRef.current = null;
           setSyncRunStatus('conflict');
           setConflictModalOpen(true);
         } else {
@@ -1646,9 +1871,33 @@ export default function App() {
           if (options?.notifyOnSuccess) {
             showToast('Google Drive ile eşitlendi.');
           }
+          const syncCompletelyClean =
+            appliedCleanly &&
+            outcome.missingMediaIds.length === 0 &&
+            nextTombstones.length === 0;
+          if (syncCompletelyClean) {
+            lastCleanSyncSeqRef.current = startMutationSeq;
+            // Trigger non-blocking 24h automatic Drive backup ONLY after clean sync
+            // with zero conflicts, zero missing media, and zero mid-sync user edits
+            void runAutoDriveBackupIfEligible({
+              accessToken: tokenObj.accessToken,
+              driveRootFolderId: outcome.driveFolderId,
+              isOnline: navigator.onLine,
+              syncCleanlyCompleted: true,
+              workspace: outcome.workspace,
+              prefs: outcome.prefs,
+              canProceedCleanly: () =>
+                !syncInFlightRef.current && localMutationSeqRef.current === startMutationSeq,
+            }).then((backupOutcome) => {
+              setAutoBackupMeta(backupOutcome.meta);
+            });
+          } else {
+            lastCleanSyncSeqRef.current = null;
+          }
         }
         return true;
       } catch (err) {
+        lastCleanSyncSeqRef.current = null;
         const msg = err instanceof Error ? err.message : 'Google Drive eşitlemesi başarısız oldu.';
         setSyncError(msg);
         if (!getValidMemoryAccessToken()) {
@@ -1668,21 +1917,23 @@ export default function App() {
     [showToast],
   );
 
-  // Load persisted Drive profile, base snapshot, tombstones, conflicts and subscribe to Firebase Auth state
+  // Load persisted Drive profile, base snapshot, tombstones, conflicts, auto-backup meta and subscribe to Firebase Auth state
   useEffect(() => {
     let mounted = true;
     void (async () => {
-      const [profile, base, tombs, conflicts] = await Promise.all([
+      const [profile, base, tombs, conflicts, backupMeta] = await Promise.all([
         loadSyncProfile(),
         loadSyncBaseSnapshot(),
         loadLocalTombstones(),
         loadPendingConflicts(),
+        loadAutoBackupMeta(),
       ]);
       if (!mounted) return;
       setSyncProfile(profile);
       setSyncBaseSnapshot(base);
       setLocalTombstones(tombs);
       setSyncConflicts(conflicts);
+      setAutoBackupMeta(backupMeta);
 
       const existingToken = getValidMemoryAccessToken();
       if (profile && existingToken) {
@@ -2054,6 +2305,27 @@ export default function App() {
     [showToast],
   );
 
+  const handleToggleAutoBackup = useCallback(
+    (enabled: boolean) => {
+      setAutoBackupMeta((prev) => {
+        const next: AutoBackupMetadata = { ...prev, enabled };
+        void saveAutoBackupMeta(next);
+        return next;
+      });
+      showToast(
+        enabled
+          ? 'Otomatik Google Drive yedeklemesi açıldı.'
+          : 'Otomatik Google Drive yedeklemesi devre dışı bırakıldı.',
+      );
+      if (enabled && syncRunStatus === 'synced' && hasMemoryToken && isOnline) {
+        window.setTimeout(() => {
+          void triggerAutoBackupCheck({ syncCleanlyCompleted: true });
+        }, 100);
+      }
+    },
+    [showToast, syncRunStatus, hasMemoryToken, isOnline, triggerAutoBackupCheck],
+  );
+
   const handleRequestDisconnectGoogleDrive = useCallback(() => {
     setConfirmState({
       title: 'Google Drive bağlantısını kes?',
@@ -2071,6 +2343,7 @@ export default function App() {
           setSyncBaseSnapshot(null);
           setLocalTombstones([]);
           setSyncConflicts([]);
+          setAutoBackupMeta({ enabled: true });
           setHasMemoryToken(false);
           setSyncRunStatus('idle');
           setSyncError(undefined);
@@ -2238,6 +2511,62 @@ export default function App() {
     }
   }, [activeSection, isOnline, syncStatusSummary.authModeAvailable.gis]);
 
+  // Periodically check 24h auto-backup eligibility while app stays open & cleanly synced
+  useEffect(() => {
+    if (
+      !autoBackupMeta.enabled ||
+      !syncProfile ||
+      !hasMemoryToken ||
+      !isOnline ||
+      syncRunStatus !== 'synced' ||
+      syncConflicts.length > 0 ||
+      missingMediaCount > 0 ||
+      bootstrapPrompt.open
+    ) {
+      return;
+    }
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void triggerAutoBackupCheck({ syncCleanlyCompleted: true });
+      }
+    }, 5 * 60 * 1000);
+
+    return () => window.clearInterval(intervalId);
+  }, [
+    autoBackupMeta.enabled,
+    syncProfile,
+    hasMemoryToken,
+    isOnline,
+    syncRunStatus,
+    syncConflicts.length,
+    missingMediaCount,
+    bootstrapPrompt.open,
+    triggerAutoBackupCheck,
+  ]);
+
+  // Refresh existing auto-backup count when opening Settings with an active Drive session
+  useEffect(() => {
+    if (activeSection !== 'settings' || !syncProfile || !hasMemoryToken || !isOnline) return;
+    if (typeof autoBackupMeta.driveBackupCount === 'number') return;
+    const tokenObj = getValidMemoryAccessToken();
+    if (!tokenObj) return;
+    void refreshDriveAutoBackupCount({
+      accessToken: tokenObj.accessToken,
+      driveRootFolderId: syncProfile.driveFolderId,
+    })
+      .then(setAutoBackupMeta)
+      .catch(() => {
+        // Non-fatal
+      });
+  }, [
+    activeSection,
+    syncProfile,
+    hasMemoryToken,
+    isOnline,
+    autoBackupMeta.driveBackupCount,
+  ]);
+
   // Derived TopBar context
   const topBarTitle = useMemo(() => {
     switch (activeSection) {
@@ -2251,6 +2580,8 @@ export default function App() {
         return 'Hatırlatmalar';
       case 'tags':
         return 'Etiketler';
+      case 'library':
+        return 'Kütüphane';
       case 'settings':
         return 'Ayarlar';
       case 'folder':
@@ -2283,6 +2614,34 @@ export default function App() {
 
   const changeViewMode = (viewMode: ViewMode) => {
     setPrefs((prev) => ({ ...prev, viewMode }));
+  };
+
+  const changeMobileViewMode = (mobileViewMode: MobileNoteViewMode) => {
+    setPrefs((prev) => ({
+      ...prev,
+      mobileViewMode: normalizeMobileViewMode(mobileViewMode),
+    }));
+  };
+
+  const changeDashboardRecentCount = (dashboardRecentCount: number) => {
+    setPrefs((prev) => ({
+      ...prev,
+      dashboardRecentCount: normalizeDashboardRecentCount(dashboardRecentCount),
+    }));
+  };
+
+  const changeMobileNavItems = (mobileNavItems: MobileNavItemId[]) => {
+    setPrefs((prev) => ({
+      ...prev,
+      mobileNavItems: normalizeMobileNavItems(mobileNavItems),
+    }));
+  };
+
+  const changeMobileNavIconOnly = (mobileNavIconOnly: boolean) => {
+    setPrefs((prev) => ({
+      ...prev,
+      mobileNavIconOnly: normalizeMobileNavIconOnly(mobileNavIconOnly),
+    }));
   };
 
   const changeShowNoteCardCovers = (showNoteCardCovers: boolean) => {
@@ -2372,7 +2731,13 @@ export default function App() {
           onNavigateForward={handleNavigateForward}
         />
 
-        <main className={`flex-1 min-w-0 ${activeSection === 'editor' ? 'pb-0' : 'pb-28 lg:pb-0'}`}>
+        <main
+          className={`flex-1 min-w-0 ${
+            activeSection === 'editor'
+              ? 'pb-0'
+              : 'pb-[calc(124px+env(safe-area-inset-bottom))] lg:pb-0'
+          }`}
+        >
           {activeSection === 'dashboard' && (
             <DashboardView
               notes={workspace.notes}
@@ -2381,6 +2746,8 @@ export default function App() {
               dashboardHeading={prefs.dashboardHeading}
               quickAccessFolderIds={prefs.quickAccessFolderIds}
               showNoteCardCovers={prefs.showNoteCardCovers !== false}
+              mobileViewMode={normalizeMobileViewMode(prefs.mobileViewMode)}
+              dashboardRecentCount={normalizeDashboardRecentCount(prefs.dashboardRecentCount)}
               onChangeDashboardHeading={handleChangeDashboardHeading}
               onOpenNote={handleOpenNote}
               onCreateNote={handleCreateNote}
@@ -2414,8 +2781,10 @@ export default function App() {
               folders={workspace.folders}
               notes={workspace.notes}
               viewMode={prefs.viewMode}
+              mobileViewMode={normalizeMobileViewMode(prefs.mobileViewMode)}
               showNoteCardCovers={prefs.showNoteCardCovers !== false}
               onChangeViewMode={changeViewMode}
+              onChangeMobileViewMode={changeMobileViewMode}
               onOpenNote={handleOpenNote}
               onCreateNote={handleCreateNote}
               onToggleFavorite={handleToggleFavorite}
@@ -2474,13 +2843,42 @@ export default function App() {
               notes={workspace.notes}
               folders={workspace.folders}
               viewMode={prefs.viewMode}
+              mobileViewMode={normalizeMobileViewMode(prefs.mobileViewMode)}
               showNoteCardCovers={prefs.showNoteCardCovers !== false}
               onChangeViewMode={changeViewMode}
+              onChangeMobileViewMode={changeMobileViewMode}
               onOpenNote={handleOpenNote}
               onToggleFavorite={handleToggleFavorite}
               onRequestDeleteNote={handleRequestDeleteNote}
               onRequestMoveNote={(note) => setMovingNote(note)}
               onRequestDeleteTagGlobally={handleRequestDeleteTagGlobally}
+            />
+          )}
+
+          {activeSection === 'library' && (
+            <LibraryView
+              activeSection={activeSection}
+              activeFolderId={activeFolderId}
+              folders={workspace.folders}
+              notes={workspace.notes}
+              expandedFolderIds={prefs.expandedFolderIds}
+              quickAccessFolderIds={effectiveQuickAccessFolderIds}
+              onSelectFolder={handleSelectFolder}
+              onToggleFolderExpand={handleToggleFolderExpand}
+              onToggleQuickAccess={handleToggleQuickAccess}
+              onChangeFolderColor={handleChangeFolderColor}
+              onCreateFolder={(parentId) =>
+                setFolderModalState({ open: true, mode: 'create', parentId, targetFolder: null })
+              }
+              onRenameFolder={(folder) =>
+                setFolderModalState({
+                  open: true,
+                  mode: 'rename',
+                  parentId: folder.parentId,
+                  targetFolder: folder,
+                })
+              }
+              onDeleteFolder={handleRequestDeleteFolder}
             />
           )}
 
@@ -2508,19 +2906,29 @@ export default function App() {
             <SettingsView
               theme={prefs.theme}
               viewMode={prefs.viewMode}
+              mobileViewMode={normalizeMobileViewMode(prefs.mobileViewMode)}
+              dashboardRecentCount={normalizeDashboardRecentCount(prefs.dashboardRecentCount)}
+              mobileNavItems={normalizeMobileNavItems(prefs.mobileNavItems)}
+              mobileNavIconOnly={normalizeMobileNavIconOnly(prefs.mobileNavIconOnly)}
               showNoteCardCovers={prefs.showNoteCardCovers !== false}
               notesCount={workspace.notes.length}
               foldersCount={workspace.folders.length}
               remindersCount={workspace.reminders.length}
               syncStatus={syncStatusSummary}
+              autoBackupMeta={autoBackupMeta}
               customGoogleClientId={savedStandaloneClientId}
               onChangeTheme={changeTheme}
               onChangeViewMode={changeViewMode}
+              onChangeMobileViewMode={changeMobileViewMode}
+              onChangeDashboardRecentCount={changeDashboardRecentCount}
+              onChangeMobileNavItems={changeMobileNavItems}
+              onChangeMobileNavIconOnly={changeMobileNavIconOnly}
               onChangeShowNoteCardCovers={changeShowNoteCardCovers}
               onConnectGoogleDrive={handleConnectGoogleDrive}
               onReconnectGoogleDrive={handleReconnectGoogleDrive}
               onSyncNow={handleSyncNow}
               onToggleAutoSync={handleToggleAutoSync}
+              onToggleAutoBackup={handleToggleAutoBackup}
               onSaveCustomGoogleClientId={handleSaveCustomGoogleClientId}
               onOpenConflictsModal={() => setConflictModalOpen(true)}
               onRequestDisconnectGoogleDrive={handleRequestDisconnectGoogleDrive}
@@ -2532,6 +2940,18 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Smooth Upward-Fading Mobile Bottom Mist Gradient (no sharp edge or solid box) */}
+      {!mobileKeyboardOpen && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none fixed inset-x-0 bottom-0 z-[29] lg:hidden menba-mobile-bottom-fade ${
+            mobileEditorEditing
+              ? 'h-[calc(76px+env(safe-area-inset-bottom))]'
+              : 'h-[calc(148px+env(safe-area-inset-bottom))]'
+          }`}
+        />
+      )}
 
       {/* Fixed Mobile Page Navigation Bar directly above MobileBottomNav (hidden while editing or keyboard open) */}
       {!mobileEditorEditing && !mobileKeyboardOpen && (
@@ -2552,17 +2972,31 @@ export default function App() {
       {!mobileKeyboardOpen && (
         <MobileBottomNav
           activeSection={activeSection}
+          navItems={prefs.mobileNavItems}
+          iconOnly={normalizeMobileNavIconOnly(prefs.mobileNavIconOnly)}
+          isLibraryOpen={activeSection === 'library'}
+          isSearchOpen={searchOpen}
+          isQuickCreateOpen={quickCreateOpen}
           onNavigate={handleNavigate}
           onOpenSearch={() => {
             setSearchInitialQuery('');
             setSearchOpen(true);
           }}
-          onCreateNote={() => handleCreateNote()}
-          onOpenLibrary={() => setMobileDrawerOpen(true)}
+          onOpenQuickCreate={() => setQuickCreateOpen(true)}
+          onOpenLibrary={() => handleNavigate('library')}
         />
       )}
 
       {/* Global Modals */}
+      <MobileQuickCreateModal
+        open={quickCreateOpen}
+        onClose={() => setQuickCreateOpen(false)}
+        onCreateFolder={() =>
+          setFolderModalState({ open: true, mode: 'create', parentId: null, targetFolder: null })
+        }
+        onCreateNote={() => handleCreateNote()}
+      />
+
       <GlobalSearchModal
         open={searchOpen}
         initialQuery={searchInitialQuery}
@@ -2610,7 +3044,9 @@ export default function App() {
         isBusy={syncRunStatus === 'syncing'}
         localSummary={bootstrapPrompt.localSummary}
         remoteSummary={bootstrapPrompt.remoteSummary}
-        onDownloadLocalBackupFirst={handleExportJson}
+        onDownloadLocalBackupFirst={() => {
+          void handleExportJson();
+        }}
         onSelectChoice={handleSelectBootstrapChoice}
         onCancel={() => {
           setBootstrapPrompt({ open: false, remoteSummary: null, localSummary: null });
@@ -2683,7 +3119,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed right-4 sm:right-6 z-[80] max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-medium text-[var(--text-primary)] shadow-[var(--shadow-popover)] bottom-[calc(116px+env(safe-area-inset-bottom))] lg:bottom-6"
+          className="fixed right-4 sm:right-6 z-[80] max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-medium text-[var(--text-primary)] shadow-[var(--shadow-popover)] bottom-[calc(122px+env(safe-area-inset-bottom))] lg:bottom-6"
         >
           {toastMessage}
         </div>

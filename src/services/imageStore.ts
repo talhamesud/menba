@@ -1,5 +1,5 @@
 import type { ImageAttribution } from '../types/models';
-import { blobToDataUrl, dataUrlToBlob } from '../utils/imageUtils';
+import { blobToDataUrl, dataUrlToBlob, validateImageBlobReadable } from '../utils/imageUtils';
 
 export interface StoredImageRecord {
   id: string;
@@ -169,6 +169,24 @@ function deleteKeysFromDb(db: IDBDatabase, ids: string[]): Promise<void> {
       tx.onerror = () => resolve();
     } catch {
       resolve();
+    }
+  });
+}
+
+function putBatchInDbAtomic(db: IDBDatabase, records: StoredImageRecord[]): Promise<void> {
+  if (records.length === 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      for (const record of records) {
+        store.put(record);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Görseller veritabanına yazılamadı.'));
+      tx.onabort = () => reject(tx.error || new Error('Görsel yazma işlemi iptal edildi.'));
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error('Görseller veritabanına yazılamadı.'));
     }
   });
 }
@@ -395,62 +413,254 @@ export async function listStoredImages(allowedIds?: Set<string>): Promise<Stored
   return entries;
 }
 
-export async function exportMediaAssetsForNotes(
+export interface MediaExportReport {
+  mediaAssets: Record<string, SerializedMediaAsset>;
+  expectedIds: string[];
+  missingIds: string[];
+  failedAssets: Array<{ id: string; reason: string }>;
+}
+
+export interface ValidatedImportMediaAsset {
+  id: string;
+  blob: Blob;
+  mimeType: string;
+  width: number;
+  height: number;
+  attribution?: ImageAttribution;
+}
+
+export async function exportMediaAssetsForNotesVerified(
   notes: Array<{ contentHtml: string; coverImageId?: string | null }>,
-): Promise<Record<string, SerializedMediaAsset>> {
-  const ids = Array.from(collectWorkspaceImageIds(notes));
-  const result: Record<string, SerializedMediaAsset> = {};
+): Promise<MediaExportReport> {
+  const expectedIds = Array.from(collectWorkspaceImageIds(notes));
+  const mediaAssets: Record<string, SerializedMediaAsset> = {};
+  const missingIds: string[] = [];
+  const failedAssets: Array<{ id: string; reason: string }> = [];
 
   await Promise.all(
-    ids.map(async (id) => {
+    expectedIds.map(async (id) => {
       const record = await getImageRecord(id);
-      if (!record || !(record.blob instanceof Blob)) return;
+      if (!record || !(record.blob instanceof Blob)) {
+        missingIds.push(id);
+        return;
+      }
+      if (record.blob.size <= 0) {
+        failedAssets.push({ id, reason: 'Görsel verisi boş (0 bayt).' });
+        return;
+      }
       try {
         const dataUrl = await blobToDataUrl(record.blob);
+        const verifiedBlob = dataUrlToBlob(dataUrl);
+        if (!verifiedBlob || verifiedBlob.size === 0) {
+          failedAssets.push({ id, reason: 'Dışa aktarılan görsel verisi doğrulanamadı.' });
+          return;
+        }
         const attribution = sanitizeImageAttribution(record.attribution);
-        result[id] = {
+        mediaAssets[id] = {
           dataUrl,
           mimeType: record.mimeType || record.blob.type || 'image/webp',
           width: record.width || 0,
           height: record.height || 0,
           ...(attribution ? { attribution } : {}),
         };
-      } catch {
-        // Ignore single unreadable asset
+      } catch (err) {
+        failedAssets.push({
+          id,
+          reason: err instanceof Error && err.message ? err.message : 'Görsel okunamadı.',
+        });
       }
     }),
   );
 
-  return result;
+  return { mediaAssets, expectedIds, missingIds, failedAssets };
+}
+
+export async function exportMediaAssetsForNotes(
+  notes: Array<{ contentHtml: string; coverImageId?: string | null }>,
+): Promise<Record<string, SerializedMediaAsset>> {
+  const report = await exportMediaAssetsForNotesVerified(notes);
+  return report.mediaAssets;
+}
+
+export async function validateMediaAssetsForImport(
+  rawAssets: unknown,
+  referencedImageIds?: Set<string>,
+): Promise<ValidatedImportMediaAsset[]> {
+  const validated: ValidatedImportMediaAsset[] = [];
+  const validatedIdSet = new Set<string>();
+
+  if (rawAssets !== undefined) {
+    if (!rawAssets || typeof rawAssets !== 'object' || Array.isArray(rawAssets)) {
+      throw new Error('Yedek dosyasındaki medya bölümü (mediaAssets) geçersiz.');
+    }
+
+    const entries = Object.entries(rawAssets as Record<string, unknown>);
+    for (const [id, rawItem] of entries) {
+      if (!VALID_IMAGE_ID_RE.test(id)) {
+        throw new Error(`Geçersiz görsel kimliği tespit edildi: ${id}`);
+      }
+      if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+        throw new Error(`Görsel kaydı geçersiz (${id}).`);
+      }
+      const item = rawItem as Record<string, unknown>;
+      if (typeof item.dataUrl !== 'string' || !item.dataUrl.trim()) {
+        throw new Error(`Görsel verisi (dataUrl) eksik: ${id}`);
+      }
+
+      const blob = dataUrlToBlob(item.dataUrl);
+      if (!blob || blob.size === 0) {
+        throw new Error(`Görsel verisi çözümlenemedi veya bozuk (${id}).`);
+      }
+
+      const readability = await validateImageBlobReadable(blob);
+      if (!readability.ok) {
+        throw new Error(`Görsel okunabilirlik doğrulamasından geçemedi (${id}): ${readability.error}`);
+      }
+
+      const width =
+        typeof item.width === 'number' && Number.isFinite(item.width) && item.width >= 0
+          ? Math.round(item.width)
+          : 0;
+      const height =
+        typeof item.height === 'number' && Number.isFinite(item.height) && item.height >= 0
+          ? Math.round(item.height)
+          : 0;
+      const rawMime = typeof item.mimeType === 'string' ? item.mimeType.trim().toLowerCase() : '';
+      const mimeType = rawMime.startsWith('image/') ? rawMime : readability.mimeType;
+      const attribution = sanitizeImageAttribution(item.attribution);
+
+      validated.push({
+        id,
+        blob,
+        mimeType,
+        width,
+        height,
+        ...(attribution ? { attribution } : {}),
+      });
+      validatedIdSet.add(id);
+    }
+  }
+
+  if (referencedImageIds && referencedImageIds.size > 0) {
+    const missingReferencedIds: string[] = [];
+    for (const refId of referencedImageIds) {
+      if (validatedIdSet.has(refId)) continue;
+      const existsLocally = await hasImageInStore(refId);
+      if (!existsLocally) {
+        missingReferencedIds.push(refId);
+      }
+    }
+    if (missingReferencedIds.length > 0) {
+      throw new Error(
+        `Yedek dosyasında notlar tarafından kullanılan görsel verisi eksik (${missingReferencedIds.join(
+          ', ',
+        )}). Mevcut verileriniz korunuyor.`,
+      );
+    }
+  }
+
+  return validated;
+}
+
+export async function snapshotAllImagesFromStore(): Promise<StoredImageRecord[]> {
+  const byId = new Map<string, StoredImageRecord>();
+  for (const [id, record] of memoryFallbackStore.entries()) {
+    if (record.blob instanceof Blob) {
+      byId.set(id, { ...record });
+    }
+  }
+  const db = await openDatabase();
+  if (db) {
+    const dbRecords = await getAllRecordsFromDb(db);
+    for (const record of dbRecords) {
+      if (!byId.has(record.id)) {
+        byId.set(record.id, { ...record });
+      }
+    }
+  }
+  return Array.from(byId.values());
+}
+
+export async function restoreImageStoreSnapshot(
+  previousRecords: StoredImageRecord[],
+  addedOrModifiedIds: string[] = [],
+): Promise<void> {
+  const previousById = new Map(previousRecords.map((r) => [r.id, r]));
+  const idsToDelete: string[] = [];
+
+  for (const id of addedOrModifiedIds) {
+    if (!previousById.has(id)) {
+      idsToDelete.push(id);
+      memoryFallbackStore.delete(id);
+      const cachedUrl = objectUrlCache.get(id);
+      if (cachedUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(cachedUrl);
+      }
+      objectUrlCache.delete(id);
+    }
+  }
+
+  for (const record of previousRecords) {
+    memoryFallbackStore.set(record.id, record);
+    const oldUrl = objectUrlCache.get(record.id);
+    if (oldUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(oldUrl);
+    }
+    objectUrlCache.delete(record.id);
+  }
+
+  const db = await openDatabase();
+  if (db) {
+    if (idsToDelete.length > 0) {
+      await deleteKeysFromDb(db, idsToDelete);
+    }
+    if (previousRecords.length > 0) {
+      await putBatchInDbAtomic(db, previousRecords);
+    }
+  }
+}
+
+export async function applyValidatedMediaAssetsAtomically(
+  assets: ValidatedImportMediaAsset[],
+): Promise<number> {
+  if (assets.length === 0) return 0;
+
+  const nowIso = new Date().toISOString();
+  const records: StoredImageRecord[] = assets.map((asset) => ({
+    id: asset.id,
+    blob: asset.blob,
+    mimeType: asset.mimeType,
+    width: asset.width,
+    height: asset.height,
+    createdAt: nowIso,
+    ...(asset.attribution ? { attribution: asset.attribution } : {}),
+  }));
+
+  const db = await openDatabase();
+  if (db) {
+    await putBatchInDbAtomic(db, records);
+  }
+
+  for (const record of records) {
+    memoryFallbackStore.set(record.id, record);
+    const prevUrl = objectUrlCache.get(record.id);
+    if (prevUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(prevUrl);
+    }
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      objectUrlCache.set(record.id, URL.createObjectURL(record.blob));
+    } else {
+      objectUrlCache.delete(record.id);
+    }
+    notifyImageStoreUpdate(record.id);
+  }
+
+  return records.length;
 }
 
 export async function importMediaAssetsFromBackup(rawAssets: unknown): Promise<number> {
-  if (!rawAssets || typeof rawAssets !== 'object' || Array.isArray(rawAssets)) {
-    return 0;
-  }
-
-  const entries = Object.entries(rawAssets as Record<string, unknown>);
-  let importedCount = 0;
-
-  for (const [id, rawItem] of entries) {
-    if (!/^img_[a-zA-Z0-9_-]{4,80}$/.test(id)) continue;
-    if (!rawItem || typeof rawItem !== 'object') continue;
-    const item = rawItem as Record<string, unknown>;
-    if (typeof item.dataUrl !== 'string') continue;
-
-    const blob = dataUrlToBlob(item.dataUrl);
-    if (!blob) continue;
-
-    const width = typeof item.width === 'number' && item.width > 0 ? Math.round(item.width) : 0;
-    const height = typeof item.height === 'number' && item.height > 0 ? Math.round(item.height) : 0;
-    const mimeType = typeof item.mimeType === 'string' && item.mimeType ? item.mimeType : blob.type;
-    const attribution = sanitizeImageAttribution(item.attribution);
-
-    await saveImageToStore({ id, blob, mimeType, width, height, attribution });
-    importedCount++;
-  }
-
-  return importedCount;
+  const validated = await validateMediaAssetsForImport(rawAssets);
+  return applyValidatedMediaAssetsAtomically(validated);
 }
 
 export async function pruneUnusedImages(activeIds: Set<string>): Promise<void> {

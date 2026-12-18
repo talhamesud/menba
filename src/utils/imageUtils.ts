@@ -159,6 +159,20 @@ export async function optimizeImageFile(file: File): Promise<OptimizedImageResul
 }
 
 export function blobToDataUrl(blob: Blob): Promise<string> {
+  if (typeof FileReader === 'undefined') {
+    return blob.arrayBuffer().then((buffer) => {
+      const bytes = new Uint8Array(buffer);
+      let binary = '';
+      const chunkSize = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+      }
+      const base64 = btoa(binary);
+      const mimeType = blob.type || 'image/webp';
+      return `data:${mimeType};base64,${base64}`;
+    });
+  }
+
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -182,6 +196,7 @@ export function dataUrlToBlob(dataUrl: string): Blob | null {
   const base64 = match[2];
   try {
     const binary = atob(base64);
+    if (binary.length === 0) return null;
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
       bytes[i] = binary.charCodeAt(i);
@@ -190,6 +205,76 @@ export function dataUrlToBlob(dataUrl: string): Blob | null {
   } catch {
     return null;
   }
+}
+
+export function detectImageMimeFromBytes(bytes: Uint8Array): 'image/png' | 'image/jpeg' | 'image/webp' | null {
+  if (bytes.length < 3) return null;
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+export async function validateImageBlobReadable(
+  blob: Blob,
+): Promise<{ ok: true; mimeType: 'image/png' | 'image/jpeg' | 'image/webp' } | { ok: false; error: string }> {
+  if (!(blob instanceof Blob) || blob.size <= 0) {
+    return { ok: false, error: 'Görsel verisi boş.' };
+  }
+
+  let detectedMime: 'image/png' | 'image/jpeg' | 'image/webp' | null = null;
+  try {
+    const headerBuffer = await blob.slice(0, 16).arrayBuffer();
+    detectedMime = detectImageMimeFromBytes(new Uint8Array(headerBuffer));
+  } catch {
+    return { ok: false, error: 'Görsel baytları okunamadı.' };
+  }
+
+  if (!detectedMime) {
+    return { ok: false, error: 'Görsel biçimi geçersiz veya dosya başlığı bozuk.' };
+  }
+
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      if (typeof bitmap.close === 'function') {
+        bitmap.close();
+      }
+    } catch {
+      return { ok: false, error: 'Görsel çözümlenemedi (bozuk veya eksik dosya).' };
+    }
+  }
+
+  return { ok: true, mimeType: detectedMime };
 }
 
 export interface NormalizedCropRect {

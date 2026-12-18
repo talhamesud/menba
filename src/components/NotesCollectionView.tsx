@@ -15,14 +15,19 @@ import {
   X,
 } from 'lucide-react';
 import { getFolderIconClass } from '../config/folderColors';
-import type { Folder, Note, SortOrder, ViewMode } from '../types/models';
+import type { Folder, MobileNoteViewMode, Note, SortOrder, ViewMode } from '../types/models';
 import {
   formatLocalDateLong,
   getDescendantFolderIds,
 } from '../utils/formatters';
 import { filterAndSortNotes, toggleTagSelection } from '../utils/noteFilters';
 import { MonthlyCalendar } from './MonthlyCalendar';
-import { NoteCard, NoteRow } from './NoteCard';
+import {
+  MobileNotesCollection,
+  MobileViewModeSwitcher,
+  NoteCard,
+  NoteRow,
+} from './NoteCard';
 
 interface NotesCollectionViewProps {
   mode: 'all' | 'favorites' | 'folder';
@@ -30,8 +35,10 @@ interface NotesCollectionViewProps {
   folders: Folder[];
   notes: Note[];
   viewMode: ViewMode;
+  mobileViewMode?: MobileNoteViewMode;
   showNoteCardCovers?: boolean;
   onChangeViewMode: (mode: ViewMode) => void;
+  onChangeMobileViewMode?: (mode: MobileNoteViewMode) => void;
   onOpenNote: (noteId: string) => void;
   onCreateNote: (folderId?: string | null) => void;
   onToggleFavorite: (noteId: string) => void;
@@ -49,8 +56,10 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
   folders,
   notes,
   viewMode,
+  mobileViewMode,
   showNoteCardCovers = true,
   onChangeViewMode,
+  onChangeMobileViewMode,
   onOpenNote,
   onCreateNote,
   onToggleFavorite,
@@ -288,7 +297,7 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
 
       {/* Filter, Sort & View Mode Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-1">
-        <div className="relative flex-1 max-w-md">
+        <div className="relative w-full md:flex-1 md:max-w-md">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
             type="search"
@@ -310,39 +319,80 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2 self-end md:self-auto">
-          {mode === 'all' && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setTagPanelOpen(false);
-                  setDatePanelOpen((prev) => !prev);
-                }}
-                aria-expanded={datePanelOpen}
-                aria-haspopup="dialog"
-                aria-label="Tarihe göre filtrele"
-                title={
-                  selectedDateKey
-                    ? `Tarih filtresi: ${formatLocalDateLong(selectedDateKey)}`
-                    : 'Tarihe göre filtrele'
-                }
-                className={`relative flex h-10 w-10 items-center justify-center rounded-lg border transition-colors ${
-                  datePanelOpen || selectedDateKey !== null
-                    ? 'border-[var(--accent-primary)]/45 bg-[var(--accent-soft)]/70 text-[var(--accent-text)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                }`}
+        <div className="w-full md:w-auto flex flex-wrap items-center justify-between md:justify-end gap-1.5 sm:gap-2">
+          {(mode === 'all' || availableTags.length > 0 || selectedTags.length > 0) && (
+            <div className="relative shrink-0">
+              <div
+                role="group"
+                aria-label="Filtreler"
+                className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
               >
-                <CalendarIcon className="h-4 w-4" />
-                {selectedDateKey !== null && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent-primary)]"
-                  />
+                {mode === 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTagPanelOpen(false);
+                      setDatePanelOpen((prev) => !prev);
+                    }}
+                    aria-expanded={datePanelOpen}
+                    aria-haspopup="dialog"
+                    aria-label="Tarihe göre filtrele"
+                    title={
+                      selectedDateKey
+                        ? `Tarih filtresi: ${formatLocalDateLong(selectedDateKey)}`
+                        : 'Tarihe göre filtrele'
+                    }
+                    className={`relative flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
+                      datePanelOpen || selectedDateKey !== null
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]/70 hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <CalendarIcon className="h-3.5 w-3.5" />
+                    {selectedDateKey !== null && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--accent-primary)]"
+                      />
+                    )}
+                  </button>
                 )}
-              </button>
 
-              {datePanelOpen && (
+                {(availableTags.length > 0 || selectedTags.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDatePanelOpen(false);
+                      setTagPanelOpen((prev) => !prev);
+                    }}
+                    aria-expanded={tagPanelOpen}
+                    aria-haspopup="dialog"
+                    aria-label="Etiketlere göre filtrele"
+                    title={
+                      selectedTags.length > 0
+                        ? `Etiket filtresi (${selectedTags.length}): ${selectedTags.map((t) => `#${t}`).join(', ')}`
+                        : 'Etiketlere göre filtrele'
+                    }
+                    className={`relative flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
+                      tagPanelOpen || selectedTags.length > 0
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]/70 hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Filter className="h-3.5 w-3.5" />
+                    {selectedTags.length > 0 && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-[var(--accent-primary)] px-0.5 text-[9px] font-semibold leading-none tabular-nums text-[var(--accent-on-primary)]"
+                      >
+                        {selectedTags.length}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {mode === 'all' && datePanelOpen && (
                 <>
                   <div
                     className="fixed inset-0 z-50 bg-black/35 md:bg-transparent"
@@ -371,43 +421,8 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
                   </div>
                 </>
               )}
-            </div>
-          )}
 
-          {(availableTags.length > 0 || selectedTags.length > 0) && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setDatePanelOpen(false);
-                  setTagPanelOpen((prev) => !prev);
-                }}
-                aria-expanded={tagPanelOpen}
-                aria-haspopup="dialog"
-                aria-label="Etiketlere göre filtrele"
-                title={
-                  selectedTags.length > 0
-                    ? `Etiket filtresi (${selectedTags.length}): ${selectedTags.map((t) => `#${t}`).join(', ')}`
-                    : 'Etiketlere göre filtrele'
-                }
-                className={`relative flex h-10 w-10 items-center justify-center rounded-lg border transition-colors ${
-                  tagPanelOpen || selectedTags.length > 0
-                    ? 'border-[var(--accent-primary)]/45 bg-[var(--accent-soft)]/70 text-[var(--accent-text)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Filter className="h-4 w-4" />
-                {selectedTags.length > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent-primary)] px-1 text-[10px] font-semibold leading-none tabular-nums text-[var(--accent-on-primary)]"
-                  >
-                    {selectedTags.length}
-                  </span>
-                )}
-              </button>
-
-              {tagPanelOpen && (
+              {(availableTags.length > 0 || selectedTags.length > 0) && tagPanelOpen && (
                 <>
                   <div
                     className="fixed inset-0 z-50 bg-black/35 sm:bg-transparent"
@@ -572,17 +587,23 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
             aria-label="Sıralama düzeni"
             value={sortOrder}
             onChange={(e) => setSortOrder(e.target.value as SortOrder)}
-            className="h-10 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)]"
+            className="h-[38px] min-w-[96px] flex-1 md:flex-none md:w-auto max-w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 sm:px-3 text-xs font-medium text-[var(--text-primary)] truncate"
           >
             <option value="updatedDesc">Son düzenlenen</option>
             <option value="createdDesc">Oluşturulma tarihi</option>
             <option value="titleAsc">Alfabetik (A–Z)</option>
           </select>
 
+          {onChangeMobileViewMode && (
+            <div className="shrink-0">
+              <MobileViewModeSwitcher value={mobileViewMode} onChange={onChangeMobileViewMode} />
+            </div>
+          )}
+
           <div
             role="group"
             aria-label="Görünüm biçimi"
-            className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
+            className={`${onChangeMobileViewMode ? 'hidden lg:flex' : 'flex'} shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5`}
           >
             <button
               type="button"
@@ -827,35 +848,54 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
             </>
           )}
         </div>
-      ) : viewMode === 'cards' ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredNotes.map((note) => (
-            <NoteCard
-              key={note.id}
-              note={note}
-              folders={folders}
-              showCover={showNoteCardCovers}
-              onOpen={onOpenNote}
-              onToggleFavorite={onToggleFavorite}
-              onRequestDelete={onRequestDeleteNote}
-              onRequestMove={onRequestMoveNote}
-            />
-          ))}
-        </div>
       ) : (
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
-          {filteredNotes.map((note) => (
-            <NoteRow
-              key={note.id}
-              note={note}
+        <>
+          <div className="lg:hidden">
+            <MobileNotesCollection
+              notes={filteredNotes}
               folders={folders}
-              onOpen={onOpenNote}
+              mobileViewMode={mobileViewMode}
+              showCover={showNoteCardCovers}
+              onOpenNote={onOpenNote}
               onToggleFavorite={onToggleFavorite}
-              onRequestDelete={onRequestDeleteNote}
-              onRequestMove={onRequestMoveNote}
+              onRequestDeleteNote={onRequestDeleteNote}
+              onRequestMoveNote={onRequestMoveNote}
             />
-          ))}
-        </div>
+          </div>
+
+          <div className="hidden lg:block">
+            {viewMode === 'cards' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {filteredNotes.map((note) => (
+                  <NoteCard
+                    key={note.id}
+                    note={note}
+                    folders={folders}
+                    showCover={showNoteCardCovers}
+                    onOpen={onOpenNote}
+                    onToggleFavorite={onToggleFavorite}
+                    onRequestDelete={onRequestDeleteNote}
+                    onRequestMove={onRequestMoveNote}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+                {filteredNotes.map((note) => (
+                  <NoteRow
+                    key={note.id}
+                    note={note}
+                    folders={folders}
+                    onOpen={onOpenNote}
+                    onToggleFavorite={onToggleFavorite}
+                    onRequestDelete={onRequestDeleteNote}
+                    onRequestMove={onRequestMoveNote}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </>
       )}
     </div>
   );

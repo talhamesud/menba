@@ -1,3 +1,9 @@
+import {
+  normalizeDashboardRecentCount,
+  normalizeMobileNavIconOnly,
+  normalizeMobileNavItems,
+  normalizeMobileViewMode,
+} from '../config/preferencesDefaults';
 import type {
   Folder,
   Note,
@@ -69,12 +75,24 @@ export function computeReminderHash(reminder: Reminder): string {
 export function computeSyncedPreferencesHash(
   prefs: Pick<
     WorkspacePreferences,
-    'theme' | 'viewMode' | 'dashboardHeading' | 'quickAccessFolderIds' | 'showNoteCardCovers'
+    | 'theme'
+    | 'viewMode'
+    | 'mobileViewMode'
+    | 'dashboardRecentCount'
+    | 'mobileNavItems'
+    | 'mobileNavIconOnly'
+    | 'dashboardHeading'
+    | 'quickAccessFolderIds'
+    | 'showNoteCardCovers'
   >,
 ): string {
   const canonical = {
     theme: prefs.theme,
     viewMode: prefs.viewMode,
+    mobileViewMode: normalizeMobileViewMode(prefs.mobileViewMode),
+    dashboardRecentCount: normalizeDashboardRecentCount(prefs.dashboardRecentCount),
+    mobileNavItems: normalizeMobileNavItems(prefs.mobileNavItems),
+    mobileNavIconOnly: normalizeMobileNavIconOnly(prefs.mobileNavIconOnly),
     dashboardHeading: prefs.dashboardHeading?.trim() || '',
     quickAccessFolderIds: prefs.quickAccessFolderIds ?? null,
     showNoteCardCovers: prefs.showNoteCardCovers !== false,
@@ -89,6 +107,10 @@ export function extractSyncedPreferences(
   return {
     theme: prefs.theme,
     viewMode: prefs.viewMode,
+    mobileViewMode: normalizeMobileViewMode(prefs.mobileViewMode),
+    dashboardRecentCount: normalizeDashboardRecentCount(prefs.dashboardRecentCount),
+    mobileNavItems: normalizeMobileNavItems(prefs.mobileNavItems),
+    mobileNavIconOnly: normalizeMobileNavIconOnly(prefs.mobileNavIconOnly),
     ...(prefs.dashboardHeading?.trim() ? { dashboardHeading: prefs.dashboardHeading.trim() } : {}),
     ...(prefs.quickAccessFolderIds !== undefined
       ? { quickAccessFolderIds: [...prefs.quickAccessFolderIds] }

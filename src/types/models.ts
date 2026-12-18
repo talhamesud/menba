@@ -4,7 +4,19 @@ export type { FolderColorId };
 
 export type ThemeMode = 'light' | 'dark';
 export type ViewMode = 'cards' | 'list';
+export type MobileNoteViewMode = 'grid' | 'card' | 'list';
 export type SortOrder = 'updatedDesc' | 'createdDesc' | 'titleAsc';
+
+export type MobileNavItemId =
+  | 'dashboard'
+  | 'search'
+  | 'all-notes'
+  | 'favorites'
+  | 'tags'
+  | 'reminders'
+  | 'library'
+  | 'new'
+  | 'settings';
 
 export type NavSection =
   | 'dashboard'
@@ -12,6 +24,7 @@ export type NavSection =
   | 'favorites'
   | 'reminders'
   | 'tags'
+  | 'library'
   | 'folder'
   | 'editor'
   | 'settings';
@@ -78,6 +91,10 @@ export interface WorkspaceData {
 export interface WorkspacePreferences {
   theme: ThemeMode;
   viewMode: ViewMode;
+  mobileViewMode?: MobileNoteViewMode;
+  dashboardRecentCount?: number;
+  mobileNavItems?: MobileNavItemId[];
+  mobileNavIconOnly?: boolean;
   sidebarCollapsed: boolean;
   inspectorOpen: boolean;
   expandedFolderIds: string[];
@@ -146,6 +163,14 @@ export interface ExportedMediaAsset {
 }
 
 export interface ExportedWorkspacePreferences {
+  theme?: ThemeMode;
+  viewMode?: ViewMode;
+  mobileViewMode?: MobileNoteViewMode;
+  dashboardRecentCount?: number;
+  mobileNavItems?: MobileNavItemId[];
+  mobileNavIconOnly?: boolean;
+  dashboardHeading?: string;
+  quickAccessFolderIds?: string[];
   showNoteCardCovers?: boolean;
 }
 
@@ -165,11 +190,25 @@ export interface SyncTombstone {
 export interface SyncedWorkspacePreferences {
   theme?: ThemeMode;
   viewMode?: ViewMode;
+  mobileViewMode?: MobileNoteViewMode;
+  dashboardRecentCount?: number;
+  mobileNavItems?: MobileNavItemId[];
+  mobileNavIconOnly?: boolean;
   dashboardHeading?: string;
   quickAccessFolderIds?: string[];
   showNoteCardCovers?: boolean;
   updatedAt: string;
   hash: string;
+}
+
+export interface AutoBackupMetadata {
+  enabled: boolean;
+  lastBackupAt?: string;
+  lastBackupFingerprint?: string;
+  lastAttemptAt?: string;
+  driveBackupCount?: number;
+  lastBackupFileName?: string;
+  lastError?: string;
 }
 
 export interface FolderSyncRecord {

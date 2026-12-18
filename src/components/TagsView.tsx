@@ -1,14 +1,21 @@
 import React, { useMemo, useState } from 'react';
 import { LayoutGrid, List as ListIcon, Search, Tag, Trash2 } from 'lucide-react';
-import type { Folder, Note, ViewMode } from '../types/models';
-import { NoteCard, NoteRow } from './NoteCard';
+import type { Folder, MobileNoteViewMode, Note, ViewMode } from '../types/models';
+import {
+  MobileNotesCollection,
+  MobileViewModeSwitcher,
+  NoteCard,
+  NoteRow,
+} from './NoteCard';
 
 interface TagsViewProps {
   notes: Note[];
   folders: Folder[];
   viewMode: ViewMode;
+  mobileViewMode?: MobileNoteViewMode;
   showNoteCardCovers?: boolean;
   onChangeViewMode: (mode: ViewMode) => void;
+  onChangeMobileViewMode?: (mode: MobileNoteViewMode) => void;
   onOpenNote: (noteId: string) => void;
   onToggleFavorite: (noteId: string) => void;
   onRequestDeleteNote: (note: Note) => void;
@@ -20,8 +27,10 @@ export const TagsView: React.FC<TagsViewProps> = ({
   notes,
   folders,
   viewMode,
+  mobileViewMode,
   showNoteCardCovers = true,
   onChangeViewMode,
+  onChangeMobileViewMode,
   onOpenNote,
   onToggleFavorite,
   onRequestDeleteNote,
@@ -145,7 +154,16 @@ export const TagsView: React.FC<TagsViewProps> = ({
                     <span>Etiketi Kaldır</span>
                   </button>
 
-                  <div className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+                  {onChangeMobileViewMode && (
+                    <MobileViewModeSwitcher
+                      value={mobileViewMode}
+                      onChange={onChangeMobileViewMode}
+                    />
+                  )}
+
+                  <div
+                    className={`${onChangeMobileViewMode ? 'hidden lg:flex' : 'flex'} items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5`}
+                  >
                     <button
                       type="button"
                       onClick={() => onChangeViewMode('cards')}
@@ -175,36 +193,51 @@ export const TagsView: React.FC<TagsViewProps> = ({
               </div>
             )}
 
-            {viewMode === 'cards' ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {matchingNotes.map((note) => (
-                  <NoteCard
-                    key={note.id}
-                    note={note}
-                    folders={folders}
-                    showCover={showNoteCardCovers}
-                    onOpen={onOpenNote}
-                    onToggleFavorite={onToggleFavorite}
-                    onRequestDelete={onRequestDeleteNote}
-                    onRequestMove={onRequestMoveNote}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
-                {matchingNotes.map((note) => (
-                  <NoteRow
-                    key={note.id}
-                    note={note}
-                    folders={folders}
-                    onOpen={onOpenNote}
-                    onToggleFavorite={onToggleFavorite}
-                    onRequestDelete={onRequestDeleteNote}
-                    onRequestMove={onRequestMoveNote}
-                  />
-                ))}
-              </div>
-            )}
+            <div className="lg:hidden">
+              <MobileNotesCollection
+                notes={matchingNotes}
+                folders={folders}
+                mobileViewMode={mobileViewMode}
+                showCover={showNoteCardCovers}
+                onOpenNote={onOpenNote}
+                onToggleFavorite={onToggleFavorite}
+                onRequestDeleteNote={onRequestDeleteNote}
+                onRequestMoveNote={onRequestMoveNote}
+              />
+            </div>
+
+            <div className="hidden lg:block">
+              {viewMode === 'cards' ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {matchingNotes.map((note) => (
+                    <NoteCard
+                      key={note.id}
+                      note={note}
+                      folders={folders}
+                      showCover={showNoteCardCovers}
+                      onOpen={onOpenNote}
+                      onToggleFavorite={onToggleFavorite}
+                      onRequestDelete={onRequestDeleteNote}
+                      onRequestMove={onRequestMoveNote}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+                  {matchingNotes.map((note) => (
+                    <NoteRow
+                      key={note.id}
+                      note={note}
+                      folders={folders}
+                      onOpen={onOpenNote}
+                      onToggleFavorite={onToggleFavorite}
+                      onRequestDelete={onRequestDeleteNote}
+                      onRequestMove={onRequestMoveNote}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -540,6 +540,30 @@
   }
 }
 
+.menba-mobile-bottom-fade {
+  background: linear-gradient(
+    to top,
+    rgba(250, 249, 245, 0.98) 0%,
+    rgba(250, 249, 245, 0.96) 36%,
+    rgba(250, 249, 245, 0.84) 58%,
+    rgba(250, 249, 245, 0.56) 76%,
+    rgba(250, 249, 245, 0.22) 90%,
+    rgba(250, 249, 245, 0) 100%
+  );
+}
+
+.dark .menba-mobile-bottom-fade {
+  background: linear-gradient(
+    to top,
+    rgba(19, 22, 21, 0.98) 0%,
+    rgba(19, 22, 21, 0.95) 36%,
+    rgba(19, 22, 21, 0.82) 58%,
+    rgba(19, 22, 21, 0.54) 76%,
+    rgba(19, 22, 21, 0.2) 90%,
+    rgba(19, 22, 21, 0) 100%
+  );
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

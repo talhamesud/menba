@@ -323,11 +323,13 @@ export async function uploadJsonFile(
     fileId?: string;
     parentId: string;
     name: string;
-    data: unknown;
+    data?: unknown;
+    rawJsonText?: string;
     expectedHeadRevisionId?: string;
   },
 ): Promise<DriveFileMeta> {
-  const jsonText = JSON.stringify(params.data);
+  const jsonText =
+    typeof params.rawJsonText === 'string' ? params.rawJsonText : JSON.stringify(params.data);
   const blob = new Blob([jsonText], { type: 'application/json; charset=UTF-8' });
 
   if (params.fileId) {
