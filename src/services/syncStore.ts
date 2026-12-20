@@ -101,6 +101,90 @@ async function writeKv<T>(key: string, value: T): Promise<void> {
   });
 }
 
+async function writeKvStrict<T>(key: string, value: T): Promise<void> {
+  const prevExists = memoryFallback.has(key);
+  const prevValue = memoryFallback.get(key);
+  const rollbackMemory = () => {
+    if (prevExists) {
+      memoryFallback.set(key, prevValue);
+    } else {
+      memoryFallback.delete(key);
+    }
+  };
+
+  const db = await openSyncDatabase();
+  if (!db) {
+    rollbackMemory();
+    throw new Error(
+      'Kalıcı depolama (IndexedDB) kullanılamıyor veya açılamadı; senkronizasyon durumu güvenli şekilde kaydedilemedi.',
+    );
+  }
+
+  memoryFallback.set(key, value);
+
+  return new Promise<void>((resolve, reject) => {
+    try {
+      const tx = db.transaction(KV_STORE, 'readwrite');
+      const store = tx.objectStore(KV_STORE);
+      store.put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => {
+        rollbackMemory();
+        reject(tx.error ?? new Error('Senkronizasyon durumu IndexedDB’ye yazılamadı.'));
+      };
+      tx.onabort = () => {
+        rollbackMemory();
+        reject(tx.error ?? new Error('Senkronizasyon durumu yazma işlemi iptal edildi.'));
+      };
+    } catch (err) {
+      rollbackMemory();
+      reject(err instanceof Error ? err : new Error('Senkronizasyon durumu kaydedilemedi.'));
+    }
+  });
+}
+
+async function deleteKvStrict(key: string): Promise<void> {
+  const prevExists = memoryFallback.has(key);
+  const prevValue = memoryFallback.get(key);
+  const rollbackMemory = () => {
+    if (prevExists) {
+      memoryFallback.set(key, prevValue);
+    } else {
+      memoryFallback.delete(key);
+    }
+  };
+
+  const db = await openSyncDatabase();
+  if (!db) {
+    rollbackMemory();
+    throw new Error(
+      'Kalıcı depolama (IndexedDB) kullanılamıyor veya açılamadı; senkronizasyon kaydı güvenli şekilde silinemedi.',
+    );
+  }
+
+  memoryFallback.delete(key);
+
+  return new Promise<void>((resolve, reject) => {
+    try {
+      const tx = db.transaction(KV_STORE, 'readwrite');
+      const store = tx.objectStore(KV_STORE);
+      store.delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => {
+        rollbackMemory();
+        reject(tx.error ?? new Error('Senkronizasyon kaydı silinemedi.'));
+      };
+      tx.onabort = () => {
+        rollbackMemory();
+        reject(tx.error ?? new Error('Senkronizasyon kaydı silme işlemi iptal edildi.'));
+      };
+    } catch (err) {
+      rollbackMemory();
+      reject(err instanceof Error ? err : new Error('Senkronizasyon kaydı silinemedi.'));
+    }
+  });
+}
+
 async function deleteKv(key: string): Promise<void> {
   memoryFallback.delete(key);
   const db = await openSyncDatabase();
@@ -155,6 +239,14 @@ export async function saveSyncBaseSnapshot(snapshot: SyncBaseSnapshot | null): P
   await writeKv(KEY_BASE_SNAPSHOT, snapshot);
 }
 
+export async function saveSyncBaseSnapshotStrict(snapshot: SyncBaseSnapshot | null): Promise<void> {
+  if (!snapshot) {
+    await deleteKvStrict(KEY_BASE_SNAPSHOT);
+    return;
+  }
+  await writeKvStrict(KEY_BASE_SNAPSHOT, snapshot);
+}
+
 export async function loadLocalTombstones(): Promise<SyncTombstone[]> {
   const list = await readKv<SyncTombstone[]>(KEY_TOMBSTONES, []);
   return Array.isArray(list) ? list : [];
@@ -162,6 +254,10 @@ export async function loadLocalTombstones(): Promise<SyncTombstone[]> {
 
 export async function saveLocalTombstones(tombstones: SyncTombstone[]): Promise<void> {
   await writeKv(KEY_TOMBSTONES, tombstones);
+}
+
+export async function saveLocalTombstonesStrict(tombstones: SyncTombstone[]): Promise<void> {
+  await writeKvStrict(KEY_TOMBSTONES, tombstones);
 }
 
 export async function recordLocalTombstones(
@@ -201,6 +297,10 @@ export async function loadPendingConflicts(): Promise<SyncConflict[]> {
 
 export async function savePendingConflicts(conflicts: SyncConflict[]): Promise<void> {
   await writeKv(KEY_CONFLICTS, conflicts);
+}
+
+export async function savePendingConflictsStrict(conflicts: SyncConflict[]): Promise<void> {
+  await writeKvStrict(KEY_CONFLICTS, conflicts);
 }
 
 export async function loadPrefsDirtyAt(): Promise<string | null> {

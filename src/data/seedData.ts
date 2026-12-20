@@ -69,7 +69,7 @@ export function createSeedWorkspaceData(): WorkspaceData {
         <h2>Haftalık Temel Denge</h2>
         <ul>
           <li><strong>Soğuk sıkım zeytinyağı:</strong> Ana yağ kaynağı olarak günlük 2–3 yemek kaşığı, çiğ veya düşük ısıda kullanım.</li>
-          <li><strong>Fermente gıdalar:</strong> Ev yoğurdu, kefir ve mevsim turşuları ile mikrobiyota çeşitliliğini desteklemek.</li>
+          <li><strong>Fermente gıdalar:</strong> Ev yoğurdu ve mevsim turşuları ile mikrobiyota çeşitliliğini desteklemek.</li>
           <li><strong>Koyu yeşil yapraklılar:</strong> Roka, ıspanak, semizotu ve taze otların her ana öğünde yer alması.</li>
           <li><strong>Omega-3 kaynakları:</strong> Haftada en az iki kez küçük yağlı balıklar (sardalya, hamsi, uskumru).</li>
         </ul>

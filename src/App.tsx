@@ -73,6 +73,11 @@ import {
   validateMediaAssetsForImport,
 } from './services/imageStore';
 import {
+  clearReminderNotificationKeysForId,
+  checkAndDispatchDueReminders,
+  type NotificationClickTarget,
+} from './services/reminderNotifications';
+import {
   savePreferencesStrict,
   saveWorkspaceStrict,
   validateAndParseImportedBackupJson,
@@ -83,6 +88,7 @@ import { computeSyncedPreferencesHash } from './services/syncHash';
 import {
   countLocalPendingChanges,
   resolveConflictInWorkspace,
+  updateBaseSnapshotForResolvedConflict,
 } from './services/syncMerge';
 import {
   clearAllSyncState,
@@ -94,8 +100,11 @@ import {
   recordLocalTombstones,
   saveAutoBackupMeta,
   saveLocalTombstones,
+  saveLocalTombstonesStrict,
   savePendingConflicts,
+  savePendingConflictsStrict,
   savePrefsDirtyAt,
+  saveSyncBaseSnapshotStrict,
   saveSyncProfile,
 } from './services/syncStore';
 import type {
@@ -244,6 +253,14 @@ export default function App() {
   }>({ open: false, initialNoteId: null, editingReminder: null });
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [pendingEditorSearch, setPendingEditorSearch] = useState<{
+    noteId: string;
+    query: string;
+    seq: number;
+  } | null>(null);
+  const editorSearchSeqRef = useRef(0);
+  const lastRootBackPressAtRef = useRef(0);
+  const exitingViaDoubleBackRef = useRef(false);
 
   // Google Drive Cloud Sync & Auto-Backup state
   const isOnline = useOnlineStatus();
@@ -258,6 +275,8 @@ export default function App() {
   const [autoBackupMeta, setAutoBackupMeta] = useState<AutoBackupMetadata>({ enabled: true });
   const [externalSyncSeq, setExternalSyncSeq] = useState(0);
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
+  const [isResolvingConflict, setIsResolvingConflict] = useState(false);
+  const [conflictResolutionError, setConflictResolutionError] = useState<string | null>(null);
   const [isHandoffTabMode, setIsHandoffTabMode] = useState<boolean>(() => isDriveAuthHandoffTab());
   const [handoffModalOpen, setHandoffModalOpen] = useState(false);
   const [handoffChecking, setHandoffChecking] = useState(false);
@@ -286,6 +305,9 @@ export default function App() {
   prefsRef.current = prefs;
   const syncProfileRef = useRef(syncProfile);
   syncProfileRef.current = syncProfile;
+  const syncConflictsRef = useRef<SyncConflict[]>([]);
+  syncConflictsRef.current = syncConflicts;
+  const resolvingConflictRef = useRef(false);
   const localMutationSeqRef = useRef(0);
   const lastCleanSyncSeqRef = useRef<number | null>(null);
   const syncInFlightRef = useRef(false);
@@ -497,7 +519,14 @@ export default function App() {
     }
   }, [activeSection]);
 
-  // Seed initial browser history state at dashboard (index 0) so Back at dashboard can exit/background PWA naturally
+  // Clear transient editor search highlight whenever leaving the editor
+  useEffect(() => {
+    if (activeSection !== 'editor') {
+      setPendingEditorSearch(null);
+    }
+  }, [activeSection]);
+
+  // Seed initial browser history state at dashboard (index 0) + mobile double-back exit sentinel
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const prevState =
@@ -505,10 +534,22 @@ export default function App() {
         ? (window.history.state as Record<string, unknown>)
         : {};
     if (typeof prevState.menbaNavIdx !== 'number') {
-      window.history.replaceState(
-        { ...prevState, menbaNavIdx: navHistoryRef.current.index, menbaEdit: false },
-        '',
-      );
+      const isMobile = window.innerWidth < 1024;
+      if (isMobile && navHistoryRef.current.index === 0) {
+        window.history.replaceState(
+          { ...prevState, menbaNavIdx: 0, menbaEdit: false, menbaRootBase: true },
+          '',
+        );
+        window.history.pushState(
+          { menbaNavIdx: 0, menbaEdit: false, menbaRootGuard: true },
+          '',
+        );
+      } else {
+        window.history.replaceState(
+          { ...prevState, menbaNavIdx: navHistoryRef.current.index, menbaEdit: false },
+          '',
+        );
+      }
     }
   }, []);
 
@@ -582,6 +623,10 @@ export default function App() {
     if (typeof window === 'undefined') return;
 
     const handlePopState = (event: PopStateEvent) => {
+      if (exitingViaDoubleBackRef.current) {
+        return;
+      }
+
       if (suppressNextEditPopstateRef.current) {
         suppressNextEditPopstateRef.current = false;
         return;
@@ -589,7 +634,12 @@ export default function App() {
 
       const state =
         event.state && typeof event.state === 'object'
-          ? (event.state as { menbaNavIdx?: unknown; menbaEdit?: unknown })
+          ? (event.state as {
+              menbaNavIdx?: unknown;
+              menbaEdit?: unknown;
+              menbaRootBase?: unknown;
+              menbaRootGuard?: unknown;
+            })
           : null;
 
       // 1. In mobile Editing mode, Back button exits editing safely without closing the note
@@ -613,6 +663,33 @@ export default function App() {
 
       const rawIdx = typeof state?.menbaNavIdx === 'number' ? state.menbaNavIdx : null;
       const { entries, index } = navHistoryRef.current;
+
+      // 2. Mobile root double-back-to-exit at dashboard (index === 0)
+      if (
+        window.innerWidth < 1024 &&
+        index === 0 &&
+        entries[0]?.section === 'dashboard' &&
+        (state?.menbaRootBase === true || rawIdx === null)
+      ) {
+        const now = Date.now();
+        if (lastRootBackPressAtRef.current > 0 && now - lastRootBackPressAtRef.current < 2200) {
+          lastRootBackPressAtRef.current = 0;
+          exitingViaDoubleBackRef.current = true;
+          window.history.back();
+          window.setTimeout(() => {
+            exitingViaDoubleBackRef.current = false;
+          }, 1200);
+          return;
+        }
+        lastRootBackPressAtRef.current = now;
+        showToast('Çıkmak için tekrar geri tuşuna basın');
+        window.history.pushState(
+          { menbaNavIdx: 0, menbaEdit: false, menbaRootGuard: true },
+          '',
+        );
+        return;
+      }
+
       if (rawIdx === null || rawIdx === index) return;
 
       isHandlingPopstateRef.current = true;
@@ -667,7 +744,7 @@ export default function App() {
 
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [applyNavEntry]);
+  }, [applyNavEntry, showToast]);
 
   const canGoBack = useMemo(() => {
     const current = navHistory.entries[navHistory.index];
@@ -826,13 +903,100 @@ export default function App() {
   );
 
   const handleOpenNote = useCallback(
-    (noteId: string) => {
+    (noteId: string, searchQuery?: string) => {
+      const trimmed = searchQuery?.trim() || '';
+      if (trimmed) {
+        editorSearchSeqRef.current += 1;
+        setPendingEditorSearch({
+          noteId,
+          query: trimmed,
+          seq: editorSearchSeqRef.current,
+        });
+      } else {
+        setPendingEditorSearch(null);
+      }
       setActiveNoteId(noteId);
       setActiveSection('editor');
       pushNavHistory({ section: 'editor', noteId });
     },
     [pushNavHistory],
   );
+
+  // Foreground reminder notification scheduler + SW click listener + URL deep-link handler
+  const handleNotificationClickTarget = useCallback(
+    (target: NotificationClickTarget) => {
+      if (target.noteId && workspaceRef.current.notes.some((n) => n.id === target.noteId)) {
+        handleOpenNote(target.noteId);
+      } else {
+        setActiveFolderId(null);
+        setActiveSection('reminders');
+        pushNavHistory({ section: 'reminders' });
+      }
+    },
+    [handleOpenNote, pushNavHistory],
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    // Handle deep-link opened from a Service Worker notification when app was closed
+    try {
+      const url = new URL(window.location.href);
+      const noteParam = url.searchParams.get('note');
+      const reminderParam = url.searchParams.get('reminder');
+      if (noteParam || reminderParam) {
+        url.searchParams.delete('note');
+        url.searchParams.delete('reminder');
+        window.history.replaceState(window.history.state, '', url.toString());
+        handleNotificationClickTarget({
+          noteId: noteParam || null,
+          reminderId: reminderParam || null,
+        });
+      }
+    } catch {
+      // Ignore malformed URL
+    }
+
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as
+        | { type?: string; reminderId?: string | null; noteId?: string | null }
+        | undefined;
+      if (data?.type === 'MENBA_NOTIFICATION_CLICK') {
+        handleNotificationClickTarget({
+          reminderId: data.reminderId ?? null,
+          noteId: data.noteId ?? null,
+        });
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    const runCheck = () => {
+      void checkAndDispatchDueReminders(
+        workspaceRef.current.reminders,
+        handleNotificationClickTarget,
+      );
+    };
+
+    const initialTimer = window.setTimeout(runCheck, 1200);
+    const intervalId = window.setInterval(runCheck, 25_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') runCheck();
+    };
+    window.addEventListener('focus', runCheck);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', runCheck);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+    };
+  }, [handleNotificationClickTarget]);
 
   // Note CRUD
   const handleCreateNote = useCallback(
@@ -1116,6 +1280,30 @@ export default function App() {
     [showToast, markLocalWorkspaceMutated],
   );
 
+  const handleReorderFolders = useCallback(
+    (updates: Array<{ id: string; order: number }>) => {
+      if (updates.length === 0) return;
+      const orderMap = new Map(updates.map((u) => [u.id, u.order]));
+      const now = new Date().toISOString();
+      markLocalWorkspaceMutated();
+      setWorkspace((prev) => ({
+        ...prev,
+        folders: prev.folders.map((f) => {
+          const nextOrder = orderMap.get(f.id);
+          if (nextOrder === undefined || nextOrder === f.order) return f;
+          return {
+            ...f,
+            order: nextOrder,
+            updatedAt: now,
+            syncVersion: (f.syncVersion ?? 1) + 1,
+          };
+        }),
+      }));
+      showToast('Klasör sıralaması kaydedildi.');
+    },
+    [showToast, markLocalWorkspaceMutated],
+  );
+
   const handleFolderModalSubmit = useCallback(
     (name: string, parentId: string | null, color?: FolderColorId) => {
       const now = new Date().toISOString();
@@ -1295,6 +1483,7 @@ export default function App() {
       const now = new Date().toISOString();
       markLocalWorkspaceMutated();
       if (payload.id) {
+        clearReminderNotificationKeysForId(payload.id);
         setWorkspace((prev) => ({
           ...prev,
           reminders: prev.reminders.map((r) =>
@@ -1375,6 +1564,7 @@ export default function App() {
               baseSyncVersion: reminder.syncVersion,
             },
           ]).then(setLocalTombstones);
+          clearReminderNotificationKeysForId(reminder.id);
           setWorkspace((prev) => ({
             ...prev,
             reminders: prev.reminders.filter((r) => r.id !== reminder.id),
@@ -1528,6 +1718,17 @@ export default function App() {
           ...(importedPrefs?.mobileViewMode
             ? { mobileViewMode: normalizeMobileViewMode(importedPrefs.mobileViewMode) }
             : {}),
+          ...(importedPrefs?.dashboardMobileViewMode
+            ? {
+                dashboardMobileViewMode: normalizeMobileViewMode(
+                  importedPrefs.dashboardMobileViewMode,
+                ),
+              }
+            : importedPrefs?.mobileViewMode
+              ? {
+                  dashboardMobileViewMode: normalizeMobileViewMode(importedPrefs.mobileViewMode),
+                }
+              : {}),
           ...(typeof importedPrefs?.dashboardRecentCount === 'number'
             ? {
                 dashboardRecentCount: normalizeDashboardRecentCount(
@@ -1766,6 +1967,9 @@ export default function App() {
       bootstrapChoice?: SyncBootstrapChoice;
       silentAuthOnly?: boolean;
       notifyOnSuccess?: boolean;
+      workspaceOverride?: WorkspaceData;
+      baseSnapshotOverride?: SyncBaseSnapshot | null;
+      tombstonesOverride?: SyncTombstone[];
     }): Promise<boolean> => {
       if (syncInFlightRef.current) return false;
       if (!navigator.onLine) {
@@ -1798,9 +2002,11 @@ export default function App() {
       try {
         const outcome = await runGoogleDriveSync({
           accessToken: tokenObj.accessToken,
-          localWorkspace: workspaceRef.current,
+          localWorkspace: options?.workspaceOverride ?? workspaceRef.current,
           localPrefs: prefsRef.current,
           bootstrapChoice: options?.bootstrapChoice,
+          baseSnapshotOverride: options?.baseSnapshotOverride,
+          tombstonesOverride: options?.tombstonesOverride,
         });
 
         if (outcome.kind === 'needs_bootstrap_choice') {
@@ -2391,58 +2597,181 @@ export default function App() {
 
   const handleResolveConflict = useCallback(
     (conflictId: string, choice: ConflictResolutionChoice) => {
-      const target = syncConflicts.find((c) => c.id === conflictId);
-      if (!target) return;
+      if (resolvingConflictRef.current) return;
+      const currentConflicts = syncConflictsRef.current;
+      const target = currentConflicts.find((c) => c.id === conflictId);
+      if (!target) {
+        setConflictResolutionError('Çakışma kaydı artık bulunamadı. Lütfen pencereyi kapatıp tekrar eşitleyin.');
+        return;
+      }
 
-      const applyResolution = () => {
-        const nowIso = new Date().toISOString();
-        const { nextWorkspace, addedTombstone } = resolveConflictInWorkspace({
-          conflict: target,
-          choice,
-          workspace: workspaceRef.current,
-          nowIso,
-          createUniqueId: createId,
-        });
+      const applyResolution = async () => {
+        if (resolvingConflictRef.current) return;
+        resolvingConflictRef.current = true;
+        setIsResolvingConflict(true);
+        setConflictResolutionError(null);
 
-        markLocalWorkspaceMutated();
-        setWorkspace(nextWorkspace);
-        setExternalSyncSeq((s) => s + 1);
-        if (addedTombstone) {
-          void recordLocalTombstones([addedTombstone]).then(setLocalTombstones);
-        }
+        const prevWorkspace = workspaceRef.current;
+        const prevBaseSnapshot = syncBaseSnapshotRef.current;
+        const prevTombstones = localTombstonesRef.current;
+        const prevConflicts = syncConflictsRef.current;
 
-        const remaining = syncConflicts.filter((c) => c.id !== conflictId);
-        setSyncConflicts(remaining);
-        void savePendingConflicts(remaining);
+        let workspaceWritten = false;
+        let baseWritten = false;
+        let tombstonesWritten = false;
 
-        if (remaining.length === 0) {
-          setConflictModalOpen(false);
-          setSyncRunStatus('idle');
-          void executeDriveSync({ notifyOnSuccess: true });
+        try {
+          const nowIso = new Date().toISOString();
+          const {
+            nextWorkspace,
+            addedTombstone,
+            removedTombstoneKey,
+            createdCopyId,
+          } = resolveConflictInWorkspace({
+            conflict: target,
+            choice,
+            workspace: prevWorkspace,
+            nowIso,
+            createUniqueId: createId,
+          });
+
+          const nextBaseSnapshot = updateBaseSnapshotForResolvedConflict({
+            baseSnapshot: prevBaseSnapshot,
+            conflict: target,
+            choice,
+            nowIso,
+          });
+
+          const tombstoneMap = new Map<string, SyncTombstone>();
+          for (const t of prevTombstones) {
+            tombstoneMap.set(`${t.entityType}:${t.id}`, t);
+          }
+          if (removedTombstoneKey) {
+            tombstoneMap.delete(`${removedTombstoneKey.entityType}:${removedTombstoneKey.id}`);
+          }
+          if (addedTombstone) {
+            tombstoneMap.set(`${addedTombstone.entityType}:${addedTombstone.id}`, addedTombstone);
+          }
+          const nextTombstones = Array.from(tombstoneMap.values());
+          const tombstonesChanged =
+            Boolean(addedTombstone) ||
+            (Boolean(removedTombstoneKey) && nextTombstones.length !== prevTombstones.length);
+
+          const remaining = prevConflicts.filter((c) => c.id !== conflictId);
+
+          // Persist strictly in safe order before updating UI / clearing conflict queue
+          saveWorkspaceStrict(nextWorkspace);
+          workspaceWritten = true;
+
+          await saveSyncBaseSnapshotStrict(nextBaseSnapshot);
+          baseWritten = true;
+
+          if (tombstonesChanged) {
+            await saveLocalTombstonesStrict(nextTombstones);
+            tombstonesWritten = true;
+          }
+
+          await savePendingConflictsStrict(remaining);
+
+          // Commit refs synchronously so immediate follow-up sync never reads stale data
+          markLocalWorkspaceMutated();
+          workspaceRef.current = nextWorkspace;
+          syncBaseSnapshotRef.current = nextBaseSnapshot;
+          localTombstonesRef.current = nextTombstones;
+          syncConflictsRef.current = remaining;
+
+          setWorkspace(nextWorkspace);
+          setSyncBaseSnapshot(nextBaseSnapshot);
+          if (tombstonesChanged) {
+            setLocalTombstones(nextTombstones);
+          }
+          setExternalSyncSeq((s) => s + 1);
+          setSyncConflicts(remaining);
+          setConflictResolutionError(null);
+
+          if (choice === 'keep_both' && createdCopyId) {
+            showToast(
+              remaining.length > 0
+                ? `Çakışma kopyası oluşturuldu, iki sürüm de korundu. (${remaining.length} çakışma kaldı)`
+                : 'Çakışma kopyası oluşturuldu, iki sürüm de korundu.',
+            );
+          } else if (remaining.length > 0) {
+            showToast(`Çakışma çözüldü. (${remaining.length} çakışma kaldı)`);
+          }
+
+          if (remaining.length === 0) {
+            setConflictModalOpen(false);
+            setSyncRunStatus('idle');
+            void executeDriveSync({
+              notifyOnSuccess: true,
+              workspaceOverride: nextWorkspace,
+              baseSnapshotOverride: nextBaseSnapshot,
+              tombstonesOverride: nextTombstones,
+            });
+          }
+        } catch (err) {
+          // Best-effort rollback so neither version is lost or left half-committed
+          if (tombstonesWritten) {
+            try {
+              await saveLocalTombstonesStrict(prevTombstones);
+            } catch {
+              // ignore secondary rollback failure
+            }
+          }
+          if (baseWritten) {
+            try {
+              await saveSyncBaseSnapshotStrict(prevBaseSnapshot);
+            } catch {
+              // ignore secondary rollback failure
+            }
+          }
+          if (workspaceWritten) {
+            try {
+              saveWorkspaceStrict(prevWorkspace);
+            } catch {
+              // ignore secondary rollback failure
+            }
+          }
+          const msg =
+            err instanceof Error && err.message
+              ? err.message
+              : 'Çakışma çözümlenirken beklenmeyen bir hata oluştu. Hiçbir veri silinmedi.';
+          setConflictResolutionError(msg);
+          showToast(msg);
+        } finally {
+          resolvingConflictRef.current = false;
+          setIsResolvingConflict(false);
         }
       };
 
       if (choice !== 'keep_both') {
+        const confirmTitle =
+          target.kind === 'local_deleted_remote_edited' && choice === 'keep_local'
+            ? 'Bu cihazdaki silme işlemini koruyup Google Drive sürümünü sil?'
+            : target.kind === 'local_edited_remote_deleted' && choice === 'keep_remote'
+              ? 'Google Drive’daki silme işlemini uygulayıp bu cihazdaki sürümü sil?'
+              : choice === 'keep_local'
+                ? 'Bu cihazdaki sürümü koruyup diğerini üzerine yaz?'
+                : 'Google Drive sürümünü koruyup bu cihazdakini değiştir?';
         setConfirmState({
-          title:
-            choice === 'keep_local'
-              ? 'Bu cihazdaki sürümü koruyup diğerini üzerine yaz?'
-              : 'Google Drive sürümünü koruyup bu cihazdakini değiştir?',
+          title: confirmTitle,
           description:
-            'Seçilmeyen taraftaki çakışan değişiklik yerine seçtiğiniz sürüm geçerli olacak. İki sürümü de korumak için “İkisini de Sakla” seçeneğini kullanabilirsiniz.',
+            target.kind === 'both_modified'
+              ? 'Seçilmeyen taraftaki çakışan değişiklik yerine seçtiğiniz sürüm geçerli olacak. İki sürümü de korumak için “İkisini de Sakla” seçeneğini kullanabilirsiniz.'
+              : 'Bu seçimden sonra bekleyen çakışma güncellenecek ve bir sonraki eşitlemede Google Drive ile tutarlı hale getirilecek.',
           confirmLabel: 'Onayla ve Uygula',
           destructive: true,
           onConfirm: () => {
             setConfirmState(null);
-            applyResolution();
+            void applyResolution();
           },
         });
         return;
       }
 
-      applyResolution();
+      void applyResolution();
     },
-    [syncConflicts, markLocalWorkspaceMutated, executeDriveSync],
+    [markLocalWorkspaceMutated, executeDriveSync, showToast],
   );
 
   const savedStandaloneClientId = useMemo(() => {
@@ -2623,6 +2952,13 @@ export default function App() {
     }));
   };
 
+  const changeDashboardMobileViewMode = (dashboardMobileViewMode: MobileNoteViewMode) => {
+    setPrefs((prev) => ({
+      ...prev,
+      dashboardMobileViewMode: normalizeMobileViewMode(dashboardMobileViewMode),
+    }));
+  };
+
   const changeDashboardRecentCount = (dashboardRecentCount: number) => {
     setPrefs((prev) => ({
       ...prev,
@@ -2698,6 +3034,7 @@ export default function App() {
             })
           }
           onDeleteFolder={handleRequestDeleteFolder}
+          onReorderFolders={handleReorderFolders}
           onToggleTheme={toggleTheme}
         />
       )}
@@ -2746,7 +3083,9 @@ export default function App() {
               dashboardHeading={prefs.dashboardHeading}
               quickAccessFolderIds={prefs.quickAccessFolderIds}
               showNoteCardCovers={prefs.showNoteCardCovers !== false}
-              mobileViewMode={normalizeMobileViewMode(prefs.mobileViewMode)}
+              mobileViewMode={normalizeMobileViewMode(
+                prefs.dashboardMobileViewMode ?? prefs.mobileViewMode,
+              )}
               dashboardRecentCount={normalizeDashboardRecentCount(prefs.dashboardRecentCount)}
               onChangeDashboardHeading={handleChangeDashboardHeading}
               onOpenNote={handleOpenNote}
@@ -2835,6 +3174,12 @@ export default function App() {
               onMobileEditingChange={handleMobileEditingChange}
               onMobileKeyboardChange={setMobileKeyboardOpen}
               exitMobileEditingSignal={exitMobileEditingSignal}
+              searchHighlight={
+                pendingEditorSearch && pendingEditorSearch.noteId === activeNote.id
+                  ? { query: pendingEditorSearch.query, seq: pendingEditorSearch.seq }
+                  : null
+              }
+              onDismissSearchHighlight={() => setPendingEditorSearch(null)}
             />
           )}
 
@@ -2879,6 +3224,7 @@ export default function App() {
                 })
               }
               onDeleteFolder={handleRequestDeleteFolder}
+              onReorderFolders={handleReorderFolders}
             />
           )}
 
@@ -2906,7 +3252,9 @@ export default function App() {
             <SettingsView
               theme={prefs.theme}
               viewMode={prefs.viewMode}
-              mobileViewMode={normalizeMobileViewMode(prefs.mobileViewMode)}
+              dashboardMobileViewMode={normalizeMobileViewMode(
+                prefs.dashboardMobileViewMode ?? prefs.mobileViewMode,
+              )}
               dashboardRecentCount={normalizeDashboardRecentCount(prefs.dashboardRecentCount)}
               mobileNavItems={normalizeMobileNavItems(prefs.mobileNavItems)}
               mobileNavIconOnly={normalizeMobileNavIconOnly(prefs.mobileNavIconOnly)}
@@ -2919,7 +3267,7 @@ export default function App() {
               customGoogleClientId={savedStandaloneClientId}
               onChangeTheme={changeTheme}
               onChangeViewMode={changeViewMode}
-              onChangeMobileViewMode={changeMobileViewMode}
+              onChangeDashboardMobileViewMode={changeDashboardMobileViewMode}
               onChangeDashboardRecentCount={changeDashboardRecentCount}
               onChangeMobileNavItems={changeMobileNavItems}
               onChangeMobileNavIconOnly={changeMobileNavIconOnly}
@@ -3057,9 +3405,13 @@ export default function App() {
       <SyncConflictModal
         open={conflictModalOpen}
         conflicts={syncConflicts}
-        isBusy={syncRunStatus === 'syncing'}
+        isBusy={syncRunStatus === 'syncing' || isResolvingConflict}
+        errorMessage={conflictResolutionError}
         onResolve={handleResolveConflict}
-        onClose={() => setConflictModalOpen(false)}
+        onClose={() => {
+          setConflictResolutionError(null);
+          setConflictModalOpen(false);
+        }}
       />
 
       <AndroidFirefoxHandoffModal

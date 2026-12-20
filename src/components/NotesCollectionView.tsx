@@ -177,14 +177,16 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
     return availableTags.filter(([tag]) => tag.toLowerCase().includes(q));
   }, [availableTags, tagPanelSearch]);
 
+  const showDateFilter = mode === 'all' || mode === 'folder';
+
   const filteredNotes = useMemo(() => {
     return filterAndSortNotes(scopedNotes, {
-      selectedDateKey: mode === 'all' ? selectedDateKey : null,
+      selectedDateKey: showDateFilter ? selectedDateKey : null,
       selectedTags,
       filterText,
       sortOrder,
     });
-  }, [scopedNotes, mode, selectedDateKey, selectedTags, filterText, sortOrder]);
+  }, [scopedNotes, showDateFilter, selectedDateKey, selectedTags, filterText, sortOrder]);
 
   const heading =
     mode === 'favorites'
@@ -320,14 +322,14 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
         </div>
 
         <div className="w-full md:w-auto flex flex-wrap items-center justify-between md:justify-end gap-1.5 sm:gap-2">
-          {(mode === 'all' || availableTags.length > 0 || selectedTags.length > 0) && (
+          {(showDateFilter || availableTags.length > 0 || selectedTags.length > 0) && (
             <div className="relative shrink-0">
               <div
                 role="group"
                 aria-label="Filtreler"
                 className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
               >
-                {mode === 'all' && (
+                {showDateFilter && (
                   <button
                     type="button"
                     onClick={() => {
@@ -392,7 +394,7 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
                 )}
               </div>
 
-              {mode === 'all' && datePanelOpen && (
+              {showDateFilter && datePanelOpen && (
                 <>
                   <div
                     className="fixed inset-0 z-50 bg-black/35 md:bg-transparent"
@@ -416,7 +418,9 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
                         setDatePanelOpen(false);
                       }}
                       onClose={() => setDatePanelOpen(false)}
-                      headingId="all-notes-calendar-heading"
+                      headingId={
+                        mode === 'folder' ? 'folder-calendar-heading' : 'all-notes-calendar-heading'
+                      }
                     />
                   </div>
                 </>
@@ -689,7 +693,7 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
       )}
 
       {/* Active Date Filter Indicator */}
-      {mode === 'all' && selectedDateKey && (
+      {showDateFilter && selectedDateKey && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5">
           <div className="flex items-center gap-2 text-[13px] text-[var(--text-secondary)] min-w-0">
             <CalendarIcon className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
@@ -760,7 +764,7 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
                 Önemli notların üzerindeki yıldız simgesine tıklayarak onları burada toplayabilirsiniz.
               </p>
             </>
-          ) : mode === 'all' && selectedDateKey && !filterText && selectedTags.length === 0 ? (
+          ) : showDateFilter && selectedDateKey && !filterText && selectedTags.length === 0 ? (
             <>
               <CalendarIcon className="h-6 w-6 mx-auto text-[var(--text-muted)] mb-2.5" />
               <p className="text-sm font-medium text-[var(--text-primary)]">
@@ -777,7 +781,7 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
                 Filtreyi temizle
               </button>
             </>
-          ) : (mode === 'all' && selectedDateKey) || filterText || selectedTags.length > 0 ? (
+          ) : (showDateFilter && selectedDateKey) || filterText || selectedTags.length > 0 ? (
             <>
               <p className="text-sm font-medium text-[var(--text-primary)]">
                 Filtreye uyan not bulunamadı
@@ -792,7 +796,7 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
                     {selectedDateKey || filterText ? 'Etiket filtresini temizle' : 'Filtreyi Temizle'}
                   </button>
                 )}
-                {mode === 'all' && selectedDateKey && (
+                {showDateFilter && selectedDateKey && (
                   <button
                     type="button"
                     onClick={() => setSelectedDateKey(null)}
@@ -811,7 +815,7 @@ export const NotesCollectionView: React.FC<NotesCollectionViewProps> = ({
                   </button>
                 )}
                 {[
-                  Boolean(mode === 'all' && selectedDateKey),
+                  Boolean(showDateFilter && selectedDateKey),
                   selectedTags.length > 0,
                   Boolean(filterText),
                 ].filter(Boolean).length > 1 && (

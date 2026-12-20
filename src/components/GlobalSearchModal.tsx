@@ -3,6 +3,7 @@ import { Bell, FileText, Folder as FolderIcon, FolderPlus, Plus, Search, X } fro
 import { getFolderIconClass, type FolderColorId } from '../config/folderColors';
 import type { Folder, Note, Reminder } from '../types/models';
 import { formatRelativeTurkish, getFolderPath } from '../utils/formatters';
+import { matchesTurkishQuery } from '../utils/searchHighlight';
 
 interface GlobalSearchModalProps {
   open: boolean;
@@ -11,7 +12,7 @@ interface GlobalSearchModalProps {
   folders: Folder[];
   reminders: Reminder[];
   onClose: () => void;
-  onOpenNote: (noteId: string) => void;
+  onOpenNote: (noteId: string, searchQuery?: string) => void;
   onSelectFolder: (folderId: string) => void;
   onOpenReminders: () => void;
   onCreateNote: () => void;
@@ -56,16 +57,16 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   }, [open, initialQuery]);
 
   const results = useMemo<SearchResultItem[]>(() => {
-    const q = query.trim().toLowerCase();
+    const q = query.trim();
     const items: SearchResultItem[] = [];
 
     const matchingNotes = notes
       .filter((note) => {
         if (!q) return true;
         return (
-          note.title.toLowerCase().includes(q) ||
-          note.plainText.toLowerCase().includes(q) ||
-          note.tags.some((t) => t.toLowerCase().includes(q))
+          matchesTurkishQuery(note.title, q) ||
+          matchesTurkishQuery(note.plainText, q) ||
+          note.tags.some((t) => matchesTurkishQuery(t, q))
         );
       })
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
@@ -88,7 +89,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
     if (q) {
       const matchingFolders = folders
-        .filter((f) => f.name.toLowerCase().includes(q))
+        .filter((f) => matchesTurkishQuery(f.name, q))
         .slice(0, 4);
 
       for (const folder of matchingFolders) {
@@ -108,7 +109,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       const matchingReminders = reminders
         .filter(
           (r) =>
-            r.title.toLowerCase().includes(q) || r.description.toLowerCase().includes(q),
+            matchesTurkishQuery(r.title, q) || matchesTurkishQuery(r.description, q),
         )
         .slice(0, 3);
 
@@ -131,7 +132,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
   const executeResult = (item: SearchResultItem) => {
     if (item.type === 'note') {
-      onOpenNote(item.noteId);
+      const trimmed = query.trim();
+      onOpenNote(item.noteId, trimmed || undefined);
     } else if (item.type === 'folder') {
       onSelectFolder(item.folderId);
     } else {

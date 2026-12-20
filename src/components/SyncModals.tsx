@@ -204,6 +204,7 @@ interface SyncConflictModalProps {
   open: boolean;
   conflicts: SyncConflict[];
   isBusy: boolean;
+  errorMessage?: string | null;
   onResolve: (conflictId: string, choice: ConflictResolutionChoice) => void;
   onClose: () => void;
 }
@@ -212,6 +213,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
   open,
   conflicts,
   isBusy,
+  errorMessage,
   onResolve,
   onClose,
 }) => {
@@ -246,6 +248,15 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
     conflict.remoteReminder?.title ||
     'Diğer cihazda silindi';
 
+  const keepLocalLabel =
+    conflict.kind === 'local_deleted_remote_edited'
+      ? 'Bu Cihazdaki Silmeyi Koru'
+      : 'Bu Cihazdakini Koru';
+  const keepRemoteLabel =
+    conflict.kind === 'local_edited_remote_deleted'
+      ? 'Google Drive Silmesini Uygula'
+      : 'Google Drive Sürümünü Koru';
+
   return (
     <div
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
@@ -279,7 +290,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
             disabled={isBusy}
             onClick={onClose}
             aria-label="Kapat"
-            className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+            className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-45"
           >
             <X className="h-4 w-4" />
           </button>
@@ -317,6 +328,16 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
           </div>
         </div>
 
+        {errorMessage && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--status-danger)]"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
+
         <div className="space-y-2">
           {conflict.kind === 'both_modified' && (
             <button
@@ -325,7 +346,11 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
               onClick={() => onResolve(conflict.id, 'keep_both')}
               className="w-full flex items-center justify-between gap-2 rounded-xl border-2 border-[var(--accent-primary)] bg-[var(--accent-soft)]/50 px-4 py-3 text-left text-xs sm:text-sm font-semibold text-[var(--text-primary)] hover:bg-[var(--accent-soft)] transition-colors disabled:opacity-50"
             >
-              <span>İkisini de Sakla (Çakışma Kopyası Oluştur — Önerilen)</span>
+              <span>
+                {isBusy
+                  ? 'Çakışma çözümleniyor…'
+                  : 'İkisini de Sakla (Çakışma Kopyası Oluştur — Önerilen)'}
+              </span>
               <CopyPlus className="h-4 w-4 text-[var(--accent-text)] shrink-0" />
             </button>
           )}
@@ -337,7 +362,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
               onClick={() => onResolve(conflict.id, 'keep_local')}
               className="min-h-[42px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
             >
-              Bu Cihazdakini Koru
+              {keepLocalLabel}
             </button>
             <button
               type="button"
@@ -345,7 +370,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
               onClick={() => onResolve(conflict.id, 'keep_remote')}
               className="min-h-[42px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
             >
-              Google Drive Sürümünü Koru
+              {keepRemoteLabel}
             </button>
           </div>
         </div>

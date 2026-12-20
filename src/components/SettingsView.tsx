@@ -4,6 +4,8 @@ import {
   ArrowDown,
   ArrowUp,
   Bell,
+  BellOff,
+  BellRing,
   CheckCircle2,
   Cloud,
   CloudOff,
@@ -19,7 +21,9 @@ import {
   LayoutGrid,
   List as ListIcon,
   LogOut,
+  Minus,
   Moon,
+  Plus,
   PlusCircle,
   RefreshCw,
   RotateCcw,
@@ -51,6 +55,11 @@ import {
   isAndroidFirefoxStandalonePwa,
   isValidGoogleWebClientId,
 } from '../services/googleAuthService';
+import {
+  getNotificationPermissionState,
+  requestNotificationPermission,
+  type NotificationPermissionState,
+} from '../services/reminderNotifications';
 import type {
   AutoBackupMetadata,
   MobileNavItemId,
@@ -65,7 +74,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 interface SettingsViewProps {
   theme: ThemeMode;
   viewMode: ViewMode;
-  mobileViewMode: MobileNoteViewMode;
+  dashboardMobileViewMode: MobileNoteViewMode;
   dashboardRecentCount: number;
   mobileNavItems: MobileNavItemId[];
   mobileNavIconOnly: boolean;
@@ -78,7 +87,7 @@ interface SettingsViewProps {
   customGoogleClientId: string;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeViewMode: (viewMode: ViewMode) => void;
-  onChangeMobileViewMode: (mode: MobileNoteViewMode) => void;
+  onChangeDashboardMobileViewMode: (mode: MobileNoteViewMode) => void;
   onChangeDashboardRecentCount: (count: number) => void;
   onChangeMobileNavItems: (items: MobileNavItemId[]) => void;
   onChangeMobileNavIconOnly: (iconOnly: boolean) => void;
@@ -146,7 +155,7 @@ function getMobileNavIcon(id: MobileNavItemId) {
 export const SettingsView: React.FC<SettingsViewProps> = ({
   theme,
   viewMode,
-  mobileViewMode,
+  dashboardMobileViewMode,
   dashboardRecentCount,
   mobileNavItems,
   mobileNavIconOnly,
@@ -159,7 +168,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   customGoogleClientId,
   onChangeTheme,
   onChangeViewMode,
-  onChangeMobileViewMode,
+  onChangeDashboardMobileViewMode,
   onChangeDashboardRecentCount,
   onChangeMobileNavItems,
   onChangeMobileNavIconOnly,
@@ -232,7 +241,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onChangeDashboardRecentCount(clamped);
   };
 
-  const activeMobileViewMode = normalizeMobileViewMode(mobileViewMode);
+  const activeDashboardMobileViewMode = normalizeMobileViewMode(dashboardMobileViewMode);
+  const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(() =>
+    getNotificationPermissionState(),
+  );
+  const [requestingNotif, setRequestingNotif] = useState(false);
+
+  useEffect(() => {
+    const syncPermission = () => setNotifPermission(getNotificationPermissionState());
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', syncPermission);
+    return () => {
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', syncPermission);
+    };
+  }, []);
+
+  const handleRequestNotifications = async () => {
+    setRequestingNotif(true);
+    try {
+      const next = await requestNotificationPermission();
+      setNotifPermission(next);
+    } finally {
+      setRequestingNotif(false);
+    }
+  };
+
+  const stepCustomCount = (delta: number) => {
+    const base = Number.parseInt(customCountDraft, 10);
+    const current = Number.isNaN(base) ? normalizedRecentCount : base;
+    const next = normalizeDashboardRecentCount(current + delta);
+    setCustomCountDraft(String(next));
+    onChangeDashboardRecentCount(next);
+  };
+
   const activeMobileNavItems = normalizeMobileNavItems(mobileNavItems);
   const isDefaultMobileNav = activeMobileNavItems.every(
     (item, idx) => item === DEFAULT_MOBILE_NAV_ITEMS[idx],
@@ -692,31 +734,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Mobil Not Koleksiyonu Görünüm Modu */}
+        {/* Mobil Anasayfa Notları Görünüm Modu */}
         <div className="p-5 space-y-3">
           <div>
             <h4 className="text-sm font-semibold text-[var(--text-primary)]">
-              Mobil Not Koleksiyonu Görünümü
+              Mobil Anasayfa Notları Görünümü
             </h4>
             <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-              Mobil ekranlarda Ana Sayfa, Tüm Notlar, Favoriler, klasörler ve etiketlerdeki notların
-              nasıl sıralanacağını seçin (masaüstü düzenini değiştirmez).
+              Yalnızca mobil ekranlardaki Ana Sayfa “Son Düzenlenenler” bölümünü etkiler. Tüm
+              Notlar, Favoriler, klasörler ve etiketler kendi görünüm seçicisini bağımsız olarak
+              korur.
             </p>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <button
               type="button"
-              aria-pressed={activeMobileViewMode === 'grid'}
-              onClick={() => onChangeMobileViewMode('grid')}
+              aria-pressed={activeDashboardMobileViewMode === 'grid'}
+              onClick={() => onChangeDashboardMobileViewMode('grid')}
               className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
-                activeMobileViewMode === 'grid'
+                activeDashboardMobileViewMode === 'grid'
                   ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]/55 text-[var(--text-primary)]'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
               }`}
             >
               <LayoutGrid
                 className={`h-4 w-4 mt-0.5 shrink-0 ${
-                  activeMobileViewMode === 'grid'
+                  activeDashboardMobileViewMode === 'grid'
                     ? 'text-[var(--accent-text)]'
                     : 'text-[var(--text-muted)]'
                 }`}
@@ -733,17 +776,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <button
               type="button"
-              aria-pressed={activeMobileViewMode === 'card'}
-              onClick={() => onChangeMobileViewMode('card')}
+              aria-pressed={activeDashboardMobileViewMode === 'card'}
+              onClick={() => onChangeDashboardMobileViewMode('card')}
               className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
-                activeMobileViewMode === 'card'
+                activeDashboardMobileViewMode === 'card'
                   ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]/55 text-[var(--text-primary)]'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
               }`}
             >
               <Rows3
                 className={`h-4 w-4 mt-0.5 shrink-0 ${
-                  activeMobileViewMode === 'card'
+                  activeDashboardMobileViewMode === 'card'
                     ? 'text-[var(--accent-text)]'
                     : 'text-[var(--text-muted)]'
                 }`}
@@ -758,17 +801,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <button
               type="button"
-              aria-pressed={activeMobileViewMode === 'list'}
-              onClick={() => onChangeMobileViewMode('list')}
+              aria-pressed={activeDashboardMobileViewMode === 'list'}
+              onClick={() => onChangeDashboardMobileViewMode('list')}
               className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
-                activeMobileViewMode === 'list'
+                activeDashboardMobileViewMode === 'list'
                   ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]/55 text-[var(--text-primary)]'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
               }`}
             >
               <ListIcon
                 className={`h-4 w-4 mt-0.5 shrink-0 ${
-                  activeMobileViewMode === 'list'
+                  activeDashboardMobileViewMode === 'list'
                     ? 'text-[var(--accent-text)]'
                     : 'text-[var(--text-muted)]'
                 }`}
@@ -831,34 +874,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             {customCountMode && (
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min={MIN_DASHBOARD_RECENT_COUNT}
-                  max={MAX_DASHBOARD_RECENT_COUNT}
-                  value={customCountDraft}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setCustomCountDraft(val);
-                    const parsed = Number.parseInt(val, 10);
-                    if (
-                      !Number.isNaN(parsed) &&
-                      parsed >= MIN_DASHBOARD_RECENT_COUNT &&
-                      parsed <= MAX_DASHBOARD_RECENT_COUNT
-                    ) {
-                      onChangeDashboardRecentCount(parsed);
-                    }
-                  }}
-                  onBlur={() => commitCustomCount(customCountDraft)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      commitCustomCount(customCountDraft);
-                    }
-                  }}
-                  aria-label="Özel son düzenlenen not sayısı"
-                  className="h-9 w-20 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium tabular-nums text-[var(--text-primary)]"
-                />
-                <span className="text-[11px] text-[var(--text-muted)]">
+              <div className="flex items-center gap-2.5">
+                <div className="inline-flex h-10 items-center rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-0.5 shadow-[var(--shadow-subtle)]">
+                  <button
+                    type="button"
+                    aria-label="Not sayısını azalt"
+                    disabled={normalizedRecentCount <= MIN_DASHBOARD_RECENT_COUNT}
+                    onClick={() => stepCustomCount(-1)}
+                    className="flex h-8.5 w-8.5 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={MIN_DASHBOARD_RECENT_COUNT}
+                    max={MAX_DASHBOARD_RECENT_COUNT}
+                    value={customCountDraft}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCustomCountDraft(val);
+                      const parsed = Number.parseInt(val, 10);
+                      if (
+                        !Number.isNaN(parsed) &&
+                        parsed >= MIN_DASHBOARD_RECENT_COUNT &&
+                        parsed <= MAX_DASHBOARD_RECENT_COUNT
+                      ) {
+                        onChangeDashboardRecentCount(parsed);
+                      }
+                    }}
+                    onBlur={() => commitCustomCount(customCountDraft)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitCustomCount(customCountDraft);
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        stepCustomCount(1);
+                      } else if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        stepCustomCount(-1);
+                      }
+                    }}
+                    aria-label="Özel son düzenlenen not sayısı"
+                    className="menba-number-input h-8.5 w-12 bg-transparent text-center text-sm font-semibold tabular-nums text-[var(--text-primary)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Not sayısını artır"
+                    disabled={normalizedRecentCount >= MAX_DASHBOARD_RECENT_COUNT}
+                    onClick={() => stepCustomCount(1)}
+                    className="flex h-8.5 w-8.5 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
                   ({MIN_DASHBOARD_RECENT_COUNT}–{MAX_DASHBOARD_RECENT_COUNT})
                 </span>
               </div>
@@ -1069,6 +1139,100 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </span>
           </span>
         </label>
+      </section>
+
+      {/* Hatırlatma Bildirimleri */}
+      <section
+        aria-labelledby="reminder-notifications-heading"
+        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+              {notifPermission === 'granted' ? (
+                <BellRing className="h-5 w-5" />
+              ) : notifPermission === 'denied' ? (
+                <BellOff className="h-5 w-5" />
+              ) : (
+                <Bell className="h-5 w-5" />
+              )}
+            </div>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3
+                  id="reminder-notifications-heading"
+                  className="text-sm font-semibold text-[var(--text-primary)]"
+                >
+                  Hatırlatma Bildirimleri
+                </h3>
+                <span
+                  className={`text-[11px] font-medium ${
+                    notifPermission === 'granted'
+                      ? 'text-[var(--status-success)]'
+                      : notifPermission === 'denied'
+                        ? 'text-[var(--status-danger)]'
+                        : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  ·{' '}
+                  {notifPermission === 'granted'
+                    ? 'İzin verildi'
+                    : notifPermission === 'denied'
+                      ? 'Engellendi'
+                      : notifPermission === 'unsupported'
+                        ? 'Desteklenmiyor'
+                        : 'İzin bekleniyor'}
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                Hatırlatma vakti geldiğinde masaüstü ve mobil cihazlarda işletim sistemi bildirimi
+                gösterilir. Bildirime dokunduğunuzda ilgili nota veya Hatırlatmalar ekranına
+                yönlendirilirsiniz.
+              </p>
+            </div>
+          </div>
+
+          {notifPermission === 'default' && (
+            <button
+              type="button"
+              disabled={requestingNotif}
+              onClick={() => void handleRequestNotifications()}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-on-primary)] hover:bg-[var(--accent-hover)] transition-colors whitespace-nowrap shrink-0 self-start disabled:opacity-50"
+            >
+              <BellRing className="h-3.5 w-3.5" />
+              <span>{requestingNotif ? 'İsteniyor…' : 'Bildirimlere İzin Ver'}</span>
+            </button>
+          )}
+        </div>
+
+        {notifPermission === 'denied' && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg bg-[var(--status-danger-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--status-danger)]"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>
+              Bildirim izni bu tarayıcı veya cihaz ayarlarından engellenmiş. Bildirim alabilmek
+              için tarayıcı adres çubuğundaki site ayarlarından veya cihazınızın bildirim
+              ayarlarından Menba için bildirimlere izin verin ve sayfayı yenileyin.
+            </span>
+          </div>
+        )}
+
+        {notifPermission === 'unsupported' && (
+          <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+            Bu tarayıcı ortamı sistem bildirimlerini desteklemiyor.
+          </p>
+        )}
+
+        <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+          <strong className="font-medium text-[var(--text-secondary)]">Teknik sınır notu:</strong>{' '}
+          Menba statik bir PWA (sunucusuz) olarak çalıştığı için hatırlatma bildirimleri uygulama
+          açıkken veya tarayıcı arka planda çalışmaya izin verdiğinde Service Worker aracılığıyla
+          gönderilir. Uygulama ve tarayıcı tamamen kapatıldığında anlık arka plan bildirimi (Web
+          Push) alabilmek için ayrı bir sunucu altyapısı (VAPID anahtarları, abonelik veritabanı ve
+          zamanlayıcı) gerekir.
+        </p>
       </section>
 
       {/* Local-First Storage Info */}

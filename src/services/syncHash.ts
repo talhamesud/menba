@@ -78,6 +78,7 @@ export function computeSyncedPreferencesHash(
     | 'theme'
     | 'viewMode'
     | 'mobileViewMode'
+    | 'dashboardMobileViewMode'
     | 'dashboardRecentCount'
     | 'mobileNavItems'
     | 'mobileNavIconOnly'
@@ -90,6 +91,9 @@ export function computeSyncedPreferencesHash(
     theme: prefs.theme,
     viewMode: prefs.viewMode,
     mobileViewMode: normalizeMobileViewMode(prefs.mobileViewMode),
+    dashboardMobileViewMode: normalizeMobileViewMode(
+      prefs.dashboardMobileViewMode ?? prefs.mobileViewMode,
+    ),
     dashboardRecentCount: normalizeDashboardRecentCount(prefs.dashboardRecentCount),
     mobileNavItems: normalizeMobileNavItems(prefs.mobileNavItems),
     mobileNavIconOnly: normalizeMobileNavIconOnly(prefs.mobileNavIconOnly),
@@ -108,6 +112,9 @@ export function extractSyncedPreferences(
     theme: prefs.theme,
     viewMode: prefs.viewMode,
     mobileViewMode: normalizeMobileViewMode(prefs.mobileViewMode),
+    dashboardMobileViewMode: normalizeMobileViewMode(
+      prefs.dashboardMobileViewMode ?? prefs.mobileViewMode,
+    ),
     dashboardRecentCount: normalizeDashboardRecentCount(prefs.dashboardRecentCount),
     mobileNavItems: normalizeMobileNavItems(prefs.mobileNavItems),
     mobileNavIconOnly: normalizeMobileNavIconOnly(prefs.mobileNavIconOnly),

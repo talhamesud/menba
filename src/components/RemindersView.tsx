@@ -1,5 +1,10 @@
-import React, { useMemo, useState } from 'react';
-import { Bell, Check, Clock, FileText, Pencil, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Bell, BellOff, BellRing, Check, Clock, FileText, Pencil, Plus, Trash2 } from 'lucide-react';
+import {
+  getNotificationPermissionState,
+  requestNotificationPermission,
+  type NotificationPermissionState,
+} from '../services/reminderNotifications';
 import type { Note, Reminder } from '../types/models';
 import { formatReminderDateTime, isReminderOverdue } from '../utils/formatters';
 
@@ -25,6 +30,30 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
   onOpenNote,
 }) => {
   const [tab, setTab] = useState<ReminderTab>('upcoming');
+  const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(() =>
+    getNotificationPermissionState(),
+  );
+  const [requestingNotif, setRequestingNotif] = useState(false);
+
+  useEffect(() => {
+    const syncPermission = () => setNotifPermission(getNotificationPermissionState());
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', syncPermission);
+    return () => {
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', syncPermission);
+    };
+  }, []);
+
+  const handleEnableNotifications = async () => {
+    setRequestingNotif(true);
+    try {
+      const next = await requestNotificationPermission();
+      setNotifPermission(next);
+    } finally {
+      setRequestingNotif(false);
+    }
+  };
 
   const noteMap = useMemo(() => new Map(notes.map((n) => [n.id, n])), [notes]);
 
@@ -73,6 +102,38 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
           <span>Yeni Hatırlatma</span>
         </button>
       </div>
+
+      {/* Notification Permission Banner */}
+      {notifPermission === 'default' && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <BellRing className="h-4 w-4 shrink-0 mt-0.5 text-[var(--accent-text)]" />
+            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+              Hatırlatma vakti geldiğinde sistem bildirimi almak için bildirimlere izin verin.
+              Uygulama açıkken veya tarayıcı arka planda aktifken çalışır.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={requestingNotif}
+            onClick={() => void handleEnableNotifications()}
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-primary)] hover:bg-[var(--accent-hover)] transition-colors whitespace-nowrap shrink-0 self-start sm:self-center disabled:opacity-50"
+          >
+            <BellRing className="h-3.5 w-3.5" />
+            <span>{requestingNotif ? 'İsteniyor…' : 'Bildirimleri Aç'}</span>
+          </button>
+        </div>
+      )}
+
+      {notifPermission === 'denied' && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--status-danger-soft)] px-4 py-3 text-xs leading-relaxed text-[var(--status-danger)]">
+          <BellOff className="h-4 w-4 shrink-0 mt-0.5" />
+          <span>
+            Sistem bildirimleri engellenmiş. Hatırlatma zamanlarında uyarı alabilmek için tarayıcı
+            site ayarlarından veya cihaz ayarlarından bildirim iznini etkinleştirin.
+          </span>
+        </div>
+      )}
 
       {/* Filter Tabs */}
       <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit">

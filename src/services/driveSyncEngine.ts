@@ -12,6 +12,7 @@ import type {
   MediaDriveManifestEntry,
   Note,
   NoteIndexEntry,
+  SyncBaseSnapshot,
   SyncBootstrapChoice,
   SyncConflict,
   SyncTombstone,
@@ -68,6 +69,8 @@ export interface SyncExecutionInput {
   localWorkspace: WorkspaceData;
   localPrefs: WorkspacePreferences;
   bootstrapChoice?: SyncBootstrapChoice;
+  baseSnapshotOverride?: SyncBaseSnapshot | null;
+  tombstonesOverride?: SyncTombstone[];
 }
 
 export type SyncExecutionOutcome =
@@ -143,18 +146,31 @@ export async function runGoogleDriveSync(
 }
 
 async function executeSyncInternal(input: SyncExecutionInput): Promise<SyncExecutionOutcome> {
-  const { accessToken, localWorkspace, localPrefs, bootstrapChoice } = input;
+  const {
+    accessToken,
+    localWorkspace,
+    localPrefs,
+    bootstrapChoice,
+    baseSnapshotOverride,
+    tombstonesOverride,
+  } = input;
   const nowIso = new Date().toISOString();
 
   try {
-    const [deviceId, profile, initialBaseSnapshot, initialTombstones, prefsDirtyAt] =
+    const [deviceId, profile, loadedBaseSnapshot, loadedTombstones, prefsDirtyAt] =
       await Promise.all([
         getOrCreateDeviceId(),
         loadSyncProfile(),
-        loadSyncBaseSnapshot(),
-        loadLocalTombstones(),
+        baseSnapshotOverride !== undefined
+          ? Promise.resolve(baseSnapshotOverride)
+          : loadSyncBaseSnapshot(),
+        tombstonesOverride !== undefined
+          ? Promise.resolve(tombstonesOverride)
+          : loadLocalTombstones(),
         loadPrefsDirtyAt(),
       ]);
+    const initialBaseSnapshot = loadedBaseSnapshot;
+    const initialTombstones = loadedTombstones;
 
     const folders = await ensureMenbaFolderTree(accessToken, profile?.driveFolderId);
     const indexFileMeta = await findFileInFolder(
@@ -681,6 +697,11 @@ async function executeBootstrapCloudAdopt(params: {
     ...(remotePrefs?.mobileViewMode
       ? { mobileViewMode: normalizeMobileViewMode(remotePrefs.mobileViewMode) }
       : {}),
+    ...(remotePrefs?.dashboardMobileViewMode
+      ? { dashboardMobileViewMode: normalizeMobileViewMode(remotePrefs.dashboardMobileViewMode) }
+      : remotePrefs?.mobileViewMode && !localPrefs.dashboardMobileViewMode
+        ? { dashboardMobileViewMode: normalizeMobileViewMode(remotePrefs.mobileViewMode) }
+        : {}),
     ...(typeof remotePrefs?.dashboardRecentCount === 'number'
       ? { dashboardRecentCount: normalizeDashboardRecentCount(remotePrefs.dashboardRecentCount) }
       : {}),

@@ -112,6 +112,7 @@ import {
 } from '../utils/imageUtils';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CoverEditorModal, type CoverCropPositionValue } from './CoverEditorModal';
+import { EditorSearchHighlightOverlay } from './EditorSearchHighlightOverlay';
 import { ImageCropModal } from './ImageCropModal';
 import { ImageSourceModal } from './ImageSourceModal';
 
@@ -150,6 +151,8 @@ interface PageEditorViewProps {
   onMobileEditingChange?: (editing: boolean) => void;
   onMobileKeyboardChange?: (keyboardOpen: boolean) => void;
   exitMobileEditingSignal?: number;
+  searchHighlight?: { query: string; seq: number } | null;
+  onDismissSearchHighlight?: () => void;
 }
 
 interface SerializedSelection {
@@ -642,6 +645,8 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
   onMobileEditingChange,
   onMobileKeyboardChange,
   exitMobileEditingSignal = 0,
+  searchHighlight = null,
+  onDismissSearchHighlight,
 }) => {
   const editorRef = useRef<HTMLDivElement | null>(null);
   const titleTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -5906,36 +5911,47 @@ export const PageEditorView: React.FC<PageEditorViewProps> = ({
           </div>
 
           {/* Rich-Text Editable Canvas (Reading mode by default on mobile; tap to edit) */}
-          <div
-            ref={editorRef}
-            contentEditable={canEditCanvas}
-            suppressContentEditableWarning
-            onBeforeInput={handleEditorBeforeInput}
-            onInput={handleEditorInput}
-            onFocus={() => window.setTimeout(() => ensureCaretVisibleAboveToolbar('smooth'), 160)}
-            onPointerDown={handleEditorPointerDown}
-            onDragStart={handleEditorDragStart}
-            onMouseDown={handleEditorMouseDown}
-            onMouseOver={handleEditorMouseOver}
-            onMouseOut={handleEditorMouseOut}
-            onTouchStart={handleEditorTouchStart}
-            onTouchMove={handleEditorTouchMove}
-            onTouchEnd={handleEditorTouchEnd}
-            onTouchCancel={handleEditorTouchEnd}
-            onContextMenu={handleEditorContextMenu}
-            onClick={handleEditorClick}
-            onDoubleClick={handleEditorDoubleClick}
-            onKeyDown={handleEditorKeyDown}
-            onPaste={handleEditorPaste}
-            onDrop={handleEditorDrop}
-            data-reading-mode={!canEditCanvas ? 'true' : undefined}
-            data-offline={!isOnline ? 'true' : undefined}
-            data-placeholder="Düşüncelerinizi, araştırma notlarınızı veya kontrol listenizi buraya yazmaya başlayın…"
-            aria-label="Sayfa içeriği"
-            className={`atlas-editor mt-7 min-h-[380px] ${
-              !canEditCanvas ? 'cursor-default select-text' : ''
-            }`}
-          />
+          <div className="relative mt-7">
+            <div
+              ref={editorRef}
+              contentEditable={canEditCanvas}
+              suppressContentEditableWarning
+              onBeforeInput={handleEditorBeforeInput}
+              onInput={handleEditorInput}
+              onFocus={() => window.setTimeout(() => ensureCaretVisibleAboveToolbar('smooth'), 160)}
+              onPointerDown={handleEditorPointerDown}
+              onDragStart={handleEditorDragStart}
+              onMouseDown={handleEditorMouseDown}
+              onMouseOver={handleEditorMouseOver}
+              onMouseOut={handleEditorMouseOut}
+              onTouchStart={handleEditorTouchStart}
+              onTouchMove={handleEditorTouchMove}
+              onTouchEnd={handleEditorTouchEnd}
+              onTouchCancel={handleEditorTouchEnd}
+              onContextMenu={handleEditorContextMenu}
+              onClick={handleEditorClick}
+              onDoubleClick={handleEditorDoubleClick}
+              onKeyDown={handleEditorKeyDown}
+              onPaste={handleEditorPaste}
+              onDrop={handleEditorDrop}
+              data-reading-mode={!canEditCanvas ? 'true' : undefined}
+              data-offline={!isOnline ? 'true' : undefined}
+              data-placeholder="Düşüncelerinizi, araştırma notlarınızı veya kontrol listenizi buraya yazmaya başlayın…"
+              aria-label="Sayfa içeriği"
+              className={`atlas-editor relative z-20 min-h-[380px] ${
+                !canEditCanvas ? 'cursor-default select-text' : ''
+              }`}
+            />
+            {searchHighlight && searchHighlight.query.trim().length > 0 && (
+              <EditorSearchHighlightOverlay
+                editorRef={editorRef}
+                query={searchHighlight.query}
+                seq={searchHighlight.seq}
+                noteId={note.id}
+                onDismiss={() => onDismissSearchHighlight?.()}
+              />
+            )}
+          </div>
 
           {/* Compact Mobile Inspector & Footer Actions */}
           <div className="mt-10 pt-5 border-t border-[var(--border-subtle)] space-y-4 xl:hidden">

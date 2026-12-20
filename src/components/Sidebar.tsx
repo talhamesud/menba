@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpDown,
   Bell,
+  Check,
   Cloud,
   CloudOff,
   FileText,
@@ -46,6 +48,7 @@ interface SidebarProps {
   onCreateFolder: (parentId: string | null) => void;
   onRenameFolder: (folder: Folder) => void;
   onDeleteFolder: (folder: Folder) => void;
+  onReorderFolders: (updates: Array<{ id: string; order: number }>) => void;
   onToggleTheme: () => void;
 }
 
@@ -71,8 +74,72 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreateFolder,
   onRenameFolder,
   onDeleteFolder,
+  onReorderFolders,
   onToggleTheme,
 }) => {
+  const [reorderMode, setReorderMode] = useState(false);
+  const [draftOrderMap, setDraftOrderMap] = useState<Record<string, number>>({});
+
+  const canReorder = useMemo(() => {
+    const counts = new Map<string | null, number>();
+    for (const f of folders) {
+      const key = f.parentId ?? null;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      if ((counts.get(key) ?? 0) >= 2) return true;
+    }
+    return false;
+  }, [folders]);
+
+  const enterReorderMode = () => {
+    const byParent = new Map<string | null, Folder[]>();
+    for (const folder of folders) {
+      const key = folder.parentId ?? null;
+      const list = byParent.get(key) ?? [];
+      list.push(folder);
+      byParent.set(key, list);
+    }
+    const map: Record<string, number> = {};
+    for (const list of byParent.values()) {
+      list.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, 'tr'));
+      list.forEach((f, idx) => {
+        map[f.id] = idx;
+      });
+    }
+    setDraftOrderMap(map);
+    setReorderMode(true);
+  };
+
+  const handleReorderSiblings = (_parentId: string | null, orderedIds: string[]) => {
+    setDraftOrderMap((prev) => {
+      const next = { ...prev };
+      orderedIds.forEach((id, idx) => {
+        next[id] = idx;
+      });
+      return next;
+    });
+  };
+
+  const saveReorderMode = () => {
+    const updates: Array<{ id: string; order: number }> = [];
+    for (const folder of folders) {
+      if (!Object.prototype.hasOwnProperty.call(draftOrderMap, folder.id)) continue;
+      const nextOrder = draftOrderMap[folder.id];
+      if (nextOrder !== folder.order) {
+        updates.push({ id: folder.id, order: nextOrder });
+      }
+    }
+    if (updates.length > 0) {
+      onReorderFolders(updates);
+    }
+    setReorderMode(false);
+    setDraftOrderMap({});
+  };
+
+  const cancelReorderMode = () => {
+    setReorderMode(false);
+    setDraftOrderMap({});
+  };
+
   const navItems: Array<{
     id: NavSection;
     label: string;
@@ -171,16 +238,60 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="text-[12px] font-semibold text-[var(--text-muted)]">
                 Kütüphanem
               </span>
-              <button
-                type="button"
-                onClick={() => onCreateFolder(null)}
-                title="Yeni klasör oluştur"
-                aria-label="Yeni klasör oluştur"
-                className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-0.5">
+                {reorderMode ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={cancelReorderMode}
+                      title="İptal"
+                      aria-label="Klasör sıralamasını iptal et"
+                      className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={saveReorderMode}
+                      title="Sıralamayı Kaydet"
+                      aria-label="Klasör sıralamasını kaydet"
+                      className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-90 transition-colors"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {canReorder && (
+                      <button
+                        type="button"
+                        onClick={enterReorderMode}
+                        title="Sıralamayı Değiştir"
+                        aria-label="Klasör sıralamasını değiştir"
+                        className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+                      >
+                        <ArrowUpDown className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onCreateFolder(null)}
+                      title="Yeni klasör oluştur"
+                      aria-label="Yeni klasör oluştur"
+                      className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
+
+            {reorderMode && (
+              <p className="mx-1 mb-1.5 rounded-lg bg-[var(--accent-soft)]/55 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--accent-text)]">
+                Tutamaçtan sürükleyip kaydedin.
+              </p>
+            )}
 
             {folders.length === 0 ? (
               <div className="px-3 py-3 text-xs text-[var(--text-muted)]">
@@ -196,6 +307,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 quickAccessFolderIds={quickAccessFolderIds}
                 variant="sidebar"
                 idPrefix="sidebar"
+                reorderMode={reorderMode}
+                draftOrderMap={reorderMode ? draftOrderMap : undefined}
+                onReorderSiblings={handleReorderSiblings}
                 onSelectFolder={onSelectFolder}
                 onToggleFolderExpand={onToggleFolderExpand}
                 onToggleQuickAccess={onToggleQuickAccess}
@@ -207,14 +321,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
             )}
 
-            <button
-              type="button"
-              onClick={() => onCreateFolder(null)}
-              className="mt-2 flex w-full min-h-[36px] items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-            >
-              <FolderPlus className="h-3.5 w-3.5 shrink-0" />
-              <span>Yeni Klasör</span>
-            </button>
+            {!reorderMode && (
+              <button
+                type="button"
+                onClick={() => onCreateFolder(null)}
+                className="mt-2 flex w-full min-h-[36px] items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+              >
+                <FolderPlus className="h-3.5 w-3.5 shrink-0" />
+                <span>Yeni Klasör</span>
+              </button>
+            )}
           </div>
         )}
       </div>

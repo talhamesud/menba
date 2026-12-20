@@ -15,8 +15,20 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: [
+          'menba-favicon.ico',
+          'menba-favicon-32.png',
+          'menba-favicon-48.png',
+          'menba-icon-v2.svg',
+          'menba-apple-touch-icon-v2.png',
+          'menba-icon-192-v2.png',
+          'menba-icon-512-v2.png',
+          'menba-icon-maskable-512-v2.png',
+        ],
         manifest: {
           id: base,
           name: 'Menba — Kişisel Bilgi Alanı',
@@ -30,57 +42,27 @@ export default defineConfig(() => {
           lang: 'tr',
           icons: [
             {
-              src: `${base}pwa-192x192.png`,
+              src: `${base}menba-icon-192-v2.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${base}pwa-512x512.png`,
+              src: `${base}menba-icon-512-v2.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${base}pwa-maskable-512x512.png`,
+              src: `${base}menba-icon-maskable-512-v2.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
             },
           ],
         },
-        workbox: {
+        injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
         },
         devOptions: {
           enabled: true,

@@ -564,6 +564,57 @@
   );
 }
 
+/* Hide native number input spin arrows for custom theme stepper */
+.menba-number-input::-webkit-outer-spin-button,
+.menba-number-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.menba-number-input {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* Non-persisted in-note search highlight overlay */
+.menba-search-highlight-rect {
+  position: absolute;
+  border-radius: 4px;
+  background-color: rgba(245, 198, 66, 0.34);
+  pointer-events: none;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.dark .menba-search-highlight-rect {
+  background-color: rgba(245, 198, 66, 0.24);
+}
+
+.menba-search-highlight-rect[data-active="true"] {
+  background-color: rgba(245, 178, 42, 0.56);
+  box-shadow: 0 0 0 2px rgba(29, 78, 66, 0.42);
+  animation: menbaSearchPulse 1.3s ease-out 2;
+}
+
+.dark .menba-search-highlight-rect[data-active="true"] {
+  background-color: rgba(245, 188, 66, 0.42);
+  box-shadow: 0 0 0 2px rgba(75, 168, 141, 0.55);
+}
+
+@keyframes menbaSearchPulse {
+  0% {
+    transform: scale(1.04);
+    box-shadow: 0 0 0 5px rgba(29, 78, 66, 0.28);
+  }
+  65% {
+    transform: scale(1);
+    box-shadow: 0 0 0 2px rgba(29, 78, 66, 0.42);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 2px rgba(29, 78, 66, 0.42);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

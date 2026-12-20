@@ -92,6 +92,7 @@ export interface WorkspacePreferences {
   theme: ThemeMode;
   viewMode: ViewMode;
   mobileViewMode?: MobileNoteViewMode;
+  dashboardMobileViewMode?: MobileNoteViewMode;
   dashboardRecentCount?: number;
   mobileNavItems?: MobileNavItemId[];
   mobileNavIconOnly?: boolean;
@@ -166,6 +167,7 @@ export interface ExportedWorkspacePreferences {
   theme?: ThemeMode;
   viewMode?: ViewMode;
   mobileViewMode?: MobileNoteViewMode;
+  dashboardMobileViewMode?: MobileNoteViewMode;
   dashboardRecentCount?: number;
   mobileNavItems?: MobileNavItemId[];
   mobileNavIconOnly?: boolean;
@@ -191,6 +193,7 @@ export interface SyncedWorkspacePreferences {
   theme?: ThemeMode;
   viewMode?: ViewMode;
   mobileViewMode?: MobileNoteViewMode;
+  dashboardMobileViewMode?: MobileNoteViewMode;
   dashboardRecentCount?: number;
   mobileNavItems?: MobileNavItemId[];
   mobileNavIconOnly?: boolean;
@@ -302,6 +305,7 @@ export interface SyncConflict {
   detectedAt: string;
   localUpdatedAt?: string;
   remoteUpdatedAt?: string;
+  remoteHash?: string;
   localNote?: Note;
   remoteNote?: Note;
   localFolder?: Folder;

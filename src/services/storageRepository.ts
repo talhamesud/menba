@@ -31,6 +31,7 @@ const DEFAULT_PREFERENCES: WorkspacePreferences = {
   theme: 'light',
   viewMode: 'cards',
   mobileViewMode: DEFAULT_MOBILE_VIEW_MODE,
+  dashboardMobileViewMode: DEFAULT_MOBILE_VIEW_MODE,
   dashboardRecentCount: DEFAULT_DASHBOARD_RECENT_COUNT,
   mobileNavItems: [...DEFAULT_MOBILE_NAV_ITEMS],
   mobileNavIconOnly: DEFAULT_MOBILE_NAV_ICON_ONLY,
@@ -348,6 +349,9 @@ export class LocalStorageWorkspaceRepository implements IWorkspaceRepository {
         theme: parsed.theme === 'dark' ? 'dark' : 'light',
         viewMode: parsed.viewMode === 'list' ? 'list' : 'cards',
         mobileViewMode: normalizeMobileViewMode(parsed.mobileViewMode),
+        dashboardMobileViewMode: normalizeMobileViewMode(
+          parsed.dashboardMobileViewMode ?? parsed.mobileViewMode,
+        ),
         dashboardRecentCount: normalizeDashboardRecentCount(parsed.dashboardRecentCount),
         mobileNavItems: normalizeMobileNavItems(parsed.mobileNavItems),
         mobileNavIconOnly: normalizeMobileNavIconOnly(parsed.mobileNavIconOnly),
@@ -371,6 +375,9 @@ export class LocalStorageWorkspaceRepository implements IWorkspaceRepository {
       const normalized: WorkspacePreferences = {
         ...prefs,
         mobileViewMode: normalizeMobileViewMode(prefs.mobileViewMode),
+        dashboardMobileViewMode: normalizeMobileViewMode(
+          prefs.dashboardMobileViewMode ?? prefs.mobileViewMode,
+        ),
         dashboardRecentCount: normalizeDashboardRecentCount(prefs.dashboardRecentCount),
         mobileNavItems: normalizeMobileNavItems(prefs.mobileNavItems),
         mobileNavIconOnly: normalizeMobileNavIconOnly(prefs.mobileNavIconOnly),
@@ -419,6 +426,13 @@ export class LocalStorageWorkspaceRepository implements IWorkspaceRepository {
         exportedPreferences.mobileViewMode === 'list'
       ) {
         sanitizedPreferences.mobileViewMode = exportedPreferences.mobileViewMode;
+      }
+      if (
+        exportedPreferences.dashboardMobileViewMode === 'grid' ||
+        exportedPreferences.dashboardMobileViewMode === 'card' ||
+        exportedPreferences.dashboardMobileViewMode === 'list'
+      ) {
+        sanitizedPreferences.dashboardMobileViewMode = exportedPreferences.dashboardMobileViewMode;
       }
       if (typeof exportedPreferences.dashboardRecentCount === 'number') {
         sanitizedPreferences.dashboardRecentCount = normalizeDashboardRecentCount(
@@ -603,6 +617,13 @@ function parsePreferencesObject(prefs: unknown): ExportedWorkspacePreferences | 
   if (obj.mobileViewMode === 'grid' || obj.mobileViewMode === 'card' || obj.mobileViewMode === 'list') {
     result.mobileViewMode = obj.mobileViewMode;
   }
+  if (
+    obj.dashboardMobileViewMode === 'grid' ||
+    obj.dashboardMobileViewMode === 'card' ||
+    obj.dashboardMobileViewMode === 'list'
+  ) {
+    result.dashboardMobileViewMode = obj.dashboardMobileViewMode;
+  }
   if (typeof obj.dashboardRecentCount === 'number' && Number.isFinite(obj.dashboardRecentCount)) {
     result.dashboardRecentCount = normalizeDashboardRecentCount(obj.dashboardRecentCount);
   }
@@ -658,6 +679,9 @@ export function savePreferencesStrict(prefs: WorkspacePreferences): void {
     const normalized: WorkspacePreferences = {
       ...prefs,
       mobileViewMode: normalizeMobileViewMode(prefs.mobileViewMode),
+      dashboardMobileViewMode: normalizeMobileViewMode(
+        prefs.dashboardMobileViewMode ?? prefs.mobileViewMode,
+      ),
       dashboardRecentCount: normalizeDashboardRecentCount(prefs.dashboardRecentCount),
       mobileNavItems: normalizeMobileNavItems(prefs.mobileNavItems),
       mobileNavIconOnly: normalizeMobileNavIconOnly(prefs.mobileNavIconOnly),
